@@ -1,5 +1,13 @@
 # 项目进度（执行与验证）
 
+## 本轮任务执行状态（2026-05-30）
+| 任务 | 状态 | 实现文件 | 验证结果 |
+|---|---|---|---|
+| 新增“抄书练习”分支 `feature/book-copy-practice` | 已完成 | `server.js` `index.html` `app.js` `styles.css` `book-copy-core.js` | 通过：`/api/books`、`/api/books/:id` 返回 7 本书与正文字数 |
+| 书籍文本解码与规范化 | 已完成 | `server.js` | 通过：GBK 与 UTF-8 自适应解码，去 BOM/CRLF/首部来源广告行，按 size+mtime 缓存 |
+| 抄写纯逻辑模块与单测 | 已完成 | `book-copy-core.js` `tests/book-copy-core.spec.js` | 通过：`node --test tests/book-copy-core.spec.js` 8/8 |
+| 抄写端到端验证 | 已完成 | `tests/e2e/book-copy.spec.js` | 通过：逐字判定、缩略图留在原文旁、刷新后续抄、点击原文跳字 |
+
 ## 本轮任务执行状态（2026-03-23）
 | 任务 | 状态 | 实现文件 | 验证结果 |
 |---|---|---|---|

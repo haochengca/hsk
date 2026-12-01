@@ -10,7 +10,7 @@
       href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@400;500;700&family=Outfit:wght@400;500;600;700&family=Sora:wght@500;600;700&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="styles.css?v=20260401-records-chart" />
+    <link rel="stylesheet" href="styles.css?v=20260530-copy" />
   </head>
   <body>
     <div class="bg-shape shape-a"></div>
@@ -88,6 +88,7 @@
       <nav class="tabs" aria-label="主要功能">
         <button class="tab is-active" data-tab="learn" data-i18n="nav.learn">学习</button>
         <button class="tab" data-tab="write" data-i18n="nav.write">写字</button>
+        <button class="tab" data-tab="copy" id="copy-tab">抄写</button>
         <button class="tab" data-tab="review" data-i18n="nav.review">默写测验</button>
         <button class="tab" data-tab="wrong" data-i18n="nav.wrong">错题本</button>
         <button class="tab hidden" id="records-tab" data-tab="records" data-i18n="nav.records">我的记录</button>
@@ -286,6 +287,66 @@
         </div>
 
         <p id="write-feedback"></p>
+      </section>
+
+      <section class="panel" id="copy-panel">
+        <div class="panel-head copy-panel-head">
+          <h2>抄写练习</h2>
+          <p id="copy-progress-text">正在读取书籍列表...</p>
+        </div>
+
+        <div class="review-config copy-config">
+          <label>
+            选择书籍
+            <select id="copy-book-select"></select>
+          </label>
+          <label>
+            每页字数
+            <select id="copy-page-size">
+              <option value="20">20</option>
+              <option value="40" selected>40</option>
+              <option value="80">80</option>
+            </select>
+          </label>
+          <button id="copy-prev-page" class="ghost">上一页</button>
+          <button id="copy-next-page" class="ghost">下一页</button>
+          <button id="copy-resume" class="good">继续抄写</button>
+          <button id="copy-reset-book" class="warn">重抄本书</button>
+        </div>
+
+        <div class="copy-workbench">
+          <article class="card copy-text-card">
+            <div class="panel-head copy-text-head">
+              <h3>原文与抄写对照</h3>
+              <p id="copy-page-info">第 0 / 0 页</p>
+            </div>
+            <p class="copy-hint">逐个抄写书里的字：左边是原文字，右边是抄写结果，判定后自动跳到下一个字。点击原文中的字可回到该字重抄。</p>
+            <div id="copy-text-grid" class="copy-text-grid" aria-label="原文与抄写对照区"></div>
+          </article>
+
+          <aside class="card copy-write-pane">
+            <p class="copy-target-label">当前要抄写的字</p>
+            <div id="copy-current-char" class="copy-current-char">—</div>
+            <p id="copy-current-meta" class="copy-current-meta">—</p>
+            <div class="actions copy-mini-actions">
+              <button id="copy-play-stroke" class="ghost">演示笔画</button>
+              <button id="copy-speak" class="ghost">听读音</button>
+            </div>
+            <div id="copy-stroke-demo" class="stroke-demo-box copy-stroke-demo" aria-label="抄写笔画演示区域"></div>
+            <p id="copy-stroke-msg"></p>
+            <div class="canvas-wrap copy-canvas-wrap">
+              <div id="copy-canvas-host" class="copy-canvas-host"></div>
+            </div>
+            <div class="actions copy-canvas-actions">
+              <button id="copy-undo">撤销一笔</button>
+              <button id="copy-clear" class="ghost">清空</button>
+              <button id="copy-judge" class="good">判定并保存</button>
+              <button id="copy-skip" class="ghost">跳过此字</button>
+            </div>
+            <p id="copy-feedback"></p>
+            <p id="copy-session-stats" class="copy-session-stats"></p>
+          </aside>
+        </div>
       </section>
 
       <section class="panel" id="review-panel">
@@ -588,7 +649,8 @@
 
     <script src="https://unpkg.com/hanzi-writer@3.7/dist/hanzi-writer.min.js"></script>
     <script src="review-state.js?v=20260401-records-chart"></script>
+    <script src="book-copy-core.js?v=20260530-copy"></script>
     <script src="recognition-core.js?v=20260401-records-chart"></script>
-    <script src="app.js?v=20260401-records-chart"></script>
+    <script src="app.js?v=20260530-copy"></script>
   </body>
 </html>

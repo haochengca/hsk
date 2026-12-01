@@ -486,7 +486,24 @@ const state = {
   learnMetricsHtml: "",
   learnListHtml: "",
   writeListHtml: "",
-  adminItemsListHtml: ""
+  adminItemsListHtml: "",
+  copyBooks: [],
+  copyBooksLoaded: false,
+  copyBookId: "",
+  copyBook: null,
+  copyPlan: null,
+  copyPageSize: 40,
+  copyPageStart: 0,
+  copyCursor: 0,
+  copyRecords: {},
+  copyThumbs: {},
+  copyPad: null,
+  copyJudging: false,
+  copyStrokeWriter: null,
+  copyStrokeChar: "",
+  copyRetryOrdinal: -1,
+  copyRetryAttempt: 0,
+  copyLoadingBook: false
 };
 
 function scheduleBackgroundTask(fn, timeout = 200) {
@@ -527,6 +544,12 @@ function renderTabContent(tab, options = {}) {
 
   if (currentTab === "write") syncWriteListFromLearnSelection();
   if (currentTab === "write") updateWriteTarget(writeSelect && writeSelect.value ? writeSelect.value : (CHAR_ITEMS[0] && CHAR_ITEMS[0].text));
+  if (currentTab === "copy") {
+    ensureCopyBooksLoaded();
+    ensureCopyPad();
+    renderCopyPanel();
+    updateCopyTarget();
+  }
   if (currentTab === "admin") renderAdminPanel();
   if (currentTab === "admin-users") {
     renderAdminUsersPanel();
@@ -555,6 +578,7 @@ const tabs = Array.from(document.querySelectorAll(".tab"));
 const panels = {
   learn: document.getElementById("learn-panel"),
   write: document.getElementById("write-panel"),
+  copy: document.getElementById("copy-panel"),
   review: document.getElementById("review-panel"),
   wrong: document.getElementById("wrong-panel"),
   admin: document.getElementById("admin-panel"),
@@ -722,6 +746,31 @@ const startWrongDictation = document.getElementById("start-wrong-dictation");
 
 const statsText = document.getElementById("stats-text");
 const rewardText = document.getElementById("reward-text");
+
+const copyTabBtn = document.getElementById("copy-tab");
+const copyProgressText = document.getElementById("copy-progress-text");
+const copyBookSelect = document.getElementById("copy-book-select");
+const copyPageSize = document.getElementById("copy-page-size");
+const copyPrevPage = document.getElementById("copy-prev-page");
+const copyNextPage = document.getElementById("copy-next-page");
+const copyResumeBtn = document.getElementById("copy-resume");
+const copyResetBtn = document.getElementById("copy-reset-book");
+const copyTextGrid = document.getElementById("copy-text-grid");
+const copyPageInfo = document.getElementById("copy-page-info");
+const copyCurrentChar = document.getElementById("copy-current-char");
+const copyCurrentMeta = document.getElementById("copy-current-meta");
+const copyPlayStroke = document.getElementById("copy-play-stroke");
+const copySpeakBtn = document.getElementById("copy-speak");
+const copyStrokeDemo = document.getElementById("copy-stroke-demo");
+const copyStrokeMsg = document.getElementById("copy-stroke-msg");
+const copyCanvasHost = document.getElementById("copy-canvas-host");
+const copyUndo = document.getElementById("copy-undo");
+const copyClear = document.getElementById("copy-clear");
+const copyJudgeBtn = document.getElementById("copy-judge");
+const copySkip = document.getElementById("copy-skip");
+const copyFeedback = document.getElementById("copy-feedback");
+const copySessionStats = document.getElementById("copy-session-stats");
+
 const rewardPanel = rewardText && typeof rewardText.closest === "function" ? rewardText.closest(".top-reward") : null;
 const pointsGainFx = document.getElementById("points-gain-fx");
 const pointsFireworks = document.getElementById("points-fireworks");
@@ -2771,6 +2820,7 @@ async function setAuthState(username, role, token, profile = {}) {
   state.auth.linkedChildren = Array.isArray(profile.linkedChildren) ? profile.linkedChildren : [];
   state.auth.loggedIn = true;
   state.renderedTabs = {};
+  resetCopyState();
   saveSession();
   authScreen.classList.add("hidden");
   appShell.classList.remove("hidden");
@@ -2782,6 +2832,7 @@ async function setAuthState(username, role, token, profile = {}) {
   statsText.classList.toggle("hidden", manager);
   learnTabBtn.classList.toggle("hidden", manager);
   writeTabBtn.classList.toggle("hidden", manager);
+  if (copyTabBtn) copyTabBtn.classList.toggle("hidden", manager);
   reviewTabBtn.classList.toggle("hidden", manager);
   wrongTabBtn.classList.toggle("hidden", manager);
   recordsTab.classList.toggle("hidden", role === "admin");
@@ -2854,6 +2905,7 @@ async function logout() {
   state.adminUsers = [];
   clearSession();
   clearReviewRecoveryState();
+  resetCopyState();
   statsText.classList.remove("hidden");
   rewardText.classList.remove("hidden");
   appShell.classList.add("hidden");
@@ -5368,6 +5420,15 @@ function createHandwritingPad(container, canvasSize = 320) {
     drawPad();
   };
 
+  pad.undo = () => {
+    if (!pad.strokes.length) return false;
+    pad.strokes.pop();
+    pad.strokeCount = pad.strokes.length;
+    pad.currentStroke = [];
+    drawPad();
+    return true;
+  };
+
   pad.cleanup = () => {
     canvas.removeEventListener("mousedown", start);
     canvas.removeEventListener("mousemove", move);
@@ -6613,6 +6674,650 @@ function setupCanvas() {
   drawGuide();
 }
 
+/* ============================================================
+ * 抄写练习：按书籍原文逐字抄写 + 现有判定 + 断点续写 + 对照记录
+ * ========================================================== */
+const COPY_PROGRESS_KEY = "hsk_copy_progress_v1";
+const COPY_LAST_BOOK_KEY = "hsk_copy_last_book_v1";
+const COPY_THUMB_DB_NAME = "hsk_copy_thumbs_v1";
+const COPY_THUMB_STORE = "thumbs";
+
+function getCopyCore() {
+  return window.BookCopyCore || null;
+}
+
+function loadCopyProgressStore() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(COPY_PROGRESS_KEY) || "{}");
+    return raw && typeof raw === "object" ? raw : {};
+  } catch {
+    return {};
+  }
+}
+
+function getCopyProgressEntry(bookId) {
+  const store = loadCopyProgressStore();
+  const username = String(state.auth.username || "");
+  const bucket = store[username];
+  if (!bucket || typeof bucket !== "object") return null;
+  const entry = bucket[bookId];
+  return entry && typeof entry === "object" ? entry : null;
+}
+
+function saveCopyProgress() {
+  const core = getCopyCore();
+  if (!core || !state.auth.username || !state.copyBookId || !state.copyPlan) return;
+  const store = loadCopyProgressStore();
+  const username = state.auth.username;
+  if (!store[username] || typeof store[username] !== "object") store[username] = {};
+  store[username][state.copyBookId] = core.serializeProgress(state.copyPlan, state.copyRecords, state.copyCursor, {
+    bookId: state.copyBookId,
+    revision: state.copyBook && state.copyBook.revision ? state.copyBook.revision : "",
+    updatedAt: Date.now()
+  });
+  try {
+    localStorage.setItem(COPY_PROGRESS_KEY, JSON.stringify(store));
+  } catch (err) {
+    console.warn("copy progress save failed:", err && err.message ? err.message : err);
+  }
+}
+
+function loadCopyLastBookId() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(COPY_LAST_BOOK_KEY) || "{}");
+    return raw && typeof raw === "object" ? String(raw[state.auth.username] || "") : "";
+  } catch {
+    return "";
+  }
+}
+
+function saveCopyLastBookId(bookId) {
+  try {
+    const raw = JSON.parse(localStorage.getItem(COPY_LAST_BOOK_KEY) || "{}");
+    const map = raw && typeof raw === "object" ? raw : {};
+    map[state.auth.username] = String(bookId || "");
+    localStorage.setItem(COPY_LAST_BOOK_KEY, JSON.stringify(map));
+  } catch {}
+}
+
+let copyThumbDbPromise = null;
+
+function openCopyThumbDb() {
+  if (!("indexedDB" in window)) return Promise.resolve(null);
+  if (copyThumbDbPromise) return copyThumbDbPromise;
+  copyThumbDbPromise = new Promise((resolve) => {
+    try {
+      const request = window.indexedDB.open(COPY_THUMB_DB_NAME, 1);
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        if (!db.objectStoreNames.contains(COPY_THUMB_STORE)) db.createObjectStore(COPY_THUMB_STORE);
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+  return copyThumbDbPromise;
+}
+
+function copyThumbScopePrefix() {
+  const revision = state.copyBook && state.copyBook.revision ? state.copyBook.revision : "";
+  return `${state.auth.username}|${state.copyBookId}|${revision}|`;
+}
+
+function copyThumbKey(ordinal) {
+  return `${copyThumbScopePrefix()}${ordinal}`;
+}
+
+function putCopyThumb(key, dataUrl) {
+  openCopyThumbDb().then((db) => {
+    if (!db || !dataUrl) return;
+    try {
+      const tx = db.transaction(COPY_THUMB_STORE, "readwrite");
+      tx.objectStore(COPY_THUMB_STORE).put(dataUrl, key);
+    } catch {}
+  });
+}
+
+function loadCopyThumbs() {
+  const prefix = copyThumbScopePrefix();
+  return openCopyThumbDb().then(
+    (db) =>
+      new Promise((resolve) => {
+        if (!db) {
+          resolve({});
+          return;
+        }
+        const result = {};
+        try {
+          const tx = db.transaction(COPY_THUMB_STORE, "readonly");
+          const store = tx.objectStore(COPY_THUMB_STORE);
+          const range = window.IDBKeyRange.bound(prefix, `${prefix}\uffff`);
+          const request = store.openCursor(range);
+          request.onsuccess = () => {
+            const cursor = request.result;
+            if (!cursor) {
+              resolve(result);
+              return;
+            }
+            const key = String(cursor.key || "");
+            const ordinal = key.slice(prefix.length);
+            if (ordinal !== "" && Number.isFinite(Number(ordinal))) result[ordinal] = String(cursor.value || "");
+            cursor.continue();
+          };
+          request.onerror = () => resolve(result);
+        } catch {
+          resolve(result);
+        }
+      })
+  );
+}
+
+function clearCopyThumbs() {
+  const prefix = copyThumbScopePrefix();
+  return openCopyThumbDb().then((db) => {
+    if (!db) return;
+    try {
+      const tx = db.transaction(COPY_THUMB_STORE, "readwrite");
+      const store = tx.objectStore(COPY_THUMB_STORE);
+      const range = window.IDBKeyRange.bound(prefix, `${prefix}\uffff`);
+      const request = store.openCursor(range);
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) return;
+        cursor.delete();
+        cursor.continue();
+      };
+    } catch {}
+  });
+}
+
+function currentCopyChar() {
+  if (!state.copyPlan) return "";
+  const index = state.copyPlan.entryIndexOfOrdinal[state.copyCursor];
+  const entry = index == null ? null : state.copyPlan.entries[index];
+  return entry && entry.writable ? entry.ch : "";
+}
+
+function resetCopyRetryState(ordinal) {
+  if (state.copyRetryOrdinal !== ordinal) {
+    state.copyRetryOrdinal = ordinal;
+    state.copyRetryAttempt = 0;
+  }
+}
+
+function renderCopyBookOptions() {
+  if (!copyBookSelect) return;
+  const books = Array.isArray(state.copyBooks) ? state.copyBooks : [];
+  if (!books.length) {
+    copyBookSelect.innerHTML = `<option value="">没有找到书籍</option>`;
+    copyBookSelect.disabled = true;
+    return;
+  }
+  copyBookSelect.disabled = false;
+  const current = state.copyBookId || "";
+  copyBookSelect.innerHTML = [
+    `<option value="">请选择书籍</option>`,
+    ...books.map(
+      (book) =>
+        `<option value="${escapeHtmlAttr(book.id)}">${escapeHtmlAttr(book.title)}（${Number(book.chars) || 0} 字）</option>`
+    )
+  ].join("");
+  copyBookSelect.value = books.some((book) => book.id === current) ? current : "";
+}
+
+async function ensureCopyBooksLoaded() {
+  if (state.copyBooksLoaded) return;
+  state.copyBooksLoaded = true;
+  try {
+    const resp = await apiRequest("/api/books");
+    state.copyBooks = Array.isArray(resp.books) ? resp.books : [];
+    renderCopyBookOptions();
+    if (!state.copyBooks.length) {
+      copyProgressText.textContent = "books 文件夹里还没有可抄写的 .txt 书籍。";
+      return;
+    }
+    const lastBookId = loadCopyLastBookId();
+    const targetId = state.copyBooks.some((book) => book.id === lastBookId) ? lastBookId : state.copyBookId;
+    if (targetId && targetId !== state.copyBookId) {
+      if (copyBookSelect) copyBookSelect.value = targetId;
+      loadCopyBook(targetId);
+    } else if (state.copyBooks.length) {
+      copyProgressText.textContent = `共 ${state.copyBooks.length} 本书，请选择一本开始抄写。`;
+    }
+  } catch (err) {
+    copyProgressText.textContent = err && err.message ? err.message : "书籍列表加载失败";
+  }
+}
+
+async function loadCopyBook(bookId) {
+  const core = getCopyCore();
+  if (!core || !bookId) return;
+  if (state.copyLoadingBook) return;
+  state.copyLoadingBook = true;
+  if (copyFeedback) copyFeedback.textContent = `正在打开《${bookId}》...`;
+  try {
+    const resp = await apiRequest(`/api/books/${encodeURIComponent(bookId)}`);
+    const book = resp && resp.book ? resp.book : null;
+    if (!book || !book.text) throw new Error("书籍内容为空");
+    state.copyBookId = book.id;
+    state.copyBook = book;
+    state.copyPlan = core.buildPlan(book.text);
+    state.copyPageSize = Number(copyPageSize && copyPageSize.value) || 40;
+    const saved = getCopyProgressEntry(book.id);
+    const sameRevision = Boolean(saved && (!saved.revision || saved.revision === book.revision));
+    state.copyRecords = sameRevision ? core.normalizeRecords(saved.records) : {};
+    state.copyCursor = sameRevision
+      ? core.resolveResumeOrdinal(state.copyPlan, state.copyRecords, saved.cursorOrdinal)
+      : 0;
+    state.copyPageStart = Math.floor(Math.min(state.copyCursor, Math.max(0, state.copyPlan.totalWritable - 1)) / state.copyPageSize) * state.copyPageSize;
+    state.copyThumbs = await loadCopyThumbs();
+    saveCopyLastBookId(book.id);
+    saveCopyProgress();
+    if (state.copyPad && typeof state.copyPad.reset === "function") state.copyPad.reset();
+    updateCopyTarget();
+    renderCopyPanel();
+    if (copyFeedback) {
+      const summary = core.summarize(state.copyRecords, state.copyPlan.totalWritable);
+      copyFeedback.textContent = summary.done
+        ? `已恢复《${book.title}》的抄写进度：已完成 ${summary.done} 字。`
+        : `已打开《${book.title}》，从第一个字开始抄写。`;
+    }
+  } catch (err) {
+    if (copyFeedback) copyFeedback.textContent = err && err.message ? err.message : "书籍加载失败";
+  } finally {
+    state.copyLoadingBook = false;
+  }
+}
+
+function ensureCopyPad() {
+  if (state.copyPad || !copyCanvasHost) return state.copyPad;
+  copyCanvasHost.innerHTML = "";
+  state.copyPad = createHandwritingPad(copyCanvasHost, 300);
+  return state.copyPad;
+}
+
+function setCopyCursor(ordinal, options = {}) {
+  const core = getCopyCore();
+  if (!core || !state.copyPlan) return;
+  const total = state.copyPlan.totalWritable;
+  const next = Math.max(0, Math.min(total, Math.floor(Number(ordinal) || 0)));
+  state.copyCursor = next;
+  const pageAnchor = Math.min(next, Math.max(0, total - 1));
+  const pageStart = Math.floor(pageAnchor / state.copyPageSize) * state.copyPageSize;
+  if (options.resetPage || pageStart !== state.copyPageStart) {
+    state.copyPageStart = pageStart;
+    if (copyTextGrid) copyTextGrid.scrollTop = 0;
+  }
+  resetCopyRetryState(next);
+  if (state.copyPad && typeof state.copyPad.reset === "function") state.copyPad.reset();
+  updateCopyTarget();
+  renderCopyPanel();
+  if (!options.silent) saveCopyProgress();
+  if (options.scroll) scrollCopyCursorIntoView();
+  if (!options.silent && next >= total && copyFeedback) copyFeedback.textContent = "这本书已经全部抄完了，可以换一本或重抄本书。";
+}
+
+function updateCopyTarget() {
+  const char = currentCopyChar();
+  if (!copyCurrentChar) return;
+  if (!char) {
+    copyCurrentChar.textContent = "—";
+    copyCurrentMeta.textContent = state.copyPlan ? "全书已抄完" : "请选择书籍";
+    setCopyActionEnabled(false);
+    if (state.copyStrokeWriter) {
+      copyStrokeDemo.innerHTML = "";
+      state.copyStrokeWriter = null;
+      state.copyStrokeChar = "";
+    }
+    return;
+  }
+  copyCurrentChar.textContent = char;
+  const item = CHAR_MAP.get(char);
+  const total = state.copyPlan ? state.copyPlan.totalWritable : 0;
+  const pinyin = item && item.pinyin && item.pinyin !== "-" ? item.pinyin : "";
+  const meaning = item && item.meaning ? item.meaning : "";
+  copyCurrentMeta.textContent = [
+    `第 ${state.copyCursor + 1} / ${total} 字`,
+    pinyin || "拼音暂无",
+    meaning || "释义暂无"
+  ].join(" · ");
+  setCopyActionEnabled(true);
+  initCopyStrokeWriter(char);
+}
+
+function setCopyActionEnabled(enabled) {
+  [copyJudgeBtn, copyUndo, copyClear, copySkip, copyPlayStroke].forEach((btn) => {
+    if (btn) btn.disabled = !enabled;
+  });
+  if (copySpeakBtn) copySpeakBtn.disabled = !enabled;
+}
+
+function initCopyStrokeWriter(char) {
+  if (!copyStrokeDemo) return false;
+  const target = String(char || "");
+  copyStrokeDemo.innerHTML = "";
+  state.copyStrokeWriter = null;
+  state.copyStrokeChar = "";
+  if (!target) return false;
+  if (!window.HanziWriter || typeof window.HanziWriter.create !== "function") {
+    if (copyStrokeMsg) copyStrokeMsg.textContent = "笔画演示未加载，可继续手写。";
+    return false;
+  }
+  const size = Math.max(140, Math.min(180, Math.floor(copyStrokeDemo.clientWidth || 160)));
+  try {
+    state.copyStrokeWriter = window.HanziWriter.create("copy-stroke-demo", target, {
+      width: size,
+      height: size,
+      padding: 5,
+      showOutline: true,
+      strokeAnimationSpeed: 0.9,
+      delayBetweenStrokes: 220,
+      strokeColor: "#111827",
+      radicalColor: "#1f2937",
+      outlineColor: "#d8ccb0"
+    });
+    state.copyStrokeChar = target;
+    if (copyStrokeMsg) copyStrokeMsg.textContent = "";
+    return true;
+  } catch {
+    if (copyStrokeMsg) copyStrokeMsg.textContent = "该字暂无笔画演示数据。";
+    state.copyStrokeWriter = null;
+    state.copyStrokeChar = "";
+    return false;
+  }
+}
+
+function playCopyStrokeDemo() {
+  const char = currentCopyChar();
+  if (!char) return Promise.resolve(false);
+  if (!state.copyStrokeWriter || state.copyStrokeChar !== char) {
+    if (!initCopyStrokeWriter(char)) return Promise.resolve(false);
+  }
+  if (!state.copyStrokeWriter || typeof state.copyStrokeWriter.animateCharacter !== "function") return Promise.resolve(false);
+  if (copyStrokeMsg) copyStrokeMsg.textContent = `正在演示“${char}”的笔画...`;
+  return Promise.resolve(state.copyStrokeWriter.animateCharacter())
+    .then(() => {
+      if (copyStrokeMsg) copyStrokeMsg.textContent = `“${char}”笔画演示完成。`;
+      return true;
+    })
+    .catch(() => {
+      if (copyStrokeMsg) copyStrokeMsg.textContent = "笔画演示失败，请重试。";
+      return false;
+    });
+}
+
+function copyCellHtml(item) {
+  if (!item || !item.writable) {
+    return `<span class="copy-cell copy-cell-punct">${escapeHtmlAttr(item ? item.ch : "")}</span>`;
+  }
+  const record = state.copyRecords[String(item.ordinal)];
+  const thumb = state.copyThumbs[String(item.ordinal)];
+  const classes = ["copy-cell"];
+  if (record && record.isGood) classes.push("is-good");
+  else if (record) classes.push("is-bad");
+  if (item.ordinal === state.copyCursor) classes.push("is-current");
+  const mark = record ? (record.isGood ? "✓" : "✗") : "";
+  const image = thumb
+    ? `<img src="${escapeHtmlAttr(thumb)}" alt="${escapeHtmlAttr(item.ch)}的抄写" />`
+    : "";
+  return `<button type="button" class="${classes.join(" ")}" data-copy-ordinal="${item.ordinal}" title="第 ${item.ordinal + 1} 字：${escapeHtmlAttr(item.ch)}">
+    <span class="copy-cell-origin">${escapeHtmlAttr(item.ch)}</span>
+    <span class="copy-cell-written">${image}</span>
+    <span class="copy-cell-mark">${mark}</span>
+  </button>`;
+}
+
+function scrollCopyCursorIntoView() {
+  if (!copyTextGrid) return;
+  const cell = copyTextGrid.querySelector(".copy-cell.is-current");
+  if (!cell) return;
+  const gridRect = copyTextGrid.getBoundingClientRect();
+  const cellRect = cell.getBoundingClientRect();
+  if (cellRect.top < gridRect.top + 4) copyTextGrid.scrollTop -= gridRect.top + 4 - cellRect.top;
+  else if (cellRect.bottom > gridRect.bottom - 4) copyTextGrid.scrollTop += cellRect.bottom - gridRect.bottom + 4;
+}
+
+function renderCopyPanel() {
+  const core = getCopyCore();
+  if (!core || !copyProgressText) return;
+  if (!state.copyPlan) {
+    if (!state.copyBooksLoaded) copyProgressText.textContent = "正在读取书籍列表...";
+    if (copyPageInfo) copyPageInfo.textContent = "第 0 / 0 页";
+    if (copyTextGrid) copyTextGrid.innerHTML = "";
+    if (copySessionStats) copySessionStats.textContent = "";
+    setCopyActionEnabled(false);
+    return;
+  }
+  const summary = core.summarize(state.copyRecords, state.copyPlan.totalWritable);
+  const title = state.copyBook && state.copyBook.title ? state.copyBook.title : state.copyBookId;
+  copyProgressText.textContent = `《${title}》共 ${summary.total} 字 · 已抄 ${summary.done} · 通过 ${summary.passed} · 未通过 ${summary.failed} · 待抄 ${summary.remaining}`;
+
+  const page = core.buildPage(state.copyPlan, state.copyPageStart, state.copyPageSize);
+  if (copyPageInfo) copyPageInfo.textContent = `第 ${page.pageCount ? page.pageIndex + 1 : 0} / ${page.pageCount} 页`;
+  if (copyPrevPage) copyPrevPage.disabled = page.pageIndex <= 0;
+  if (copyNextPage) copyNextPage.disabled = page.pageIndex >= page.pageCount - 1;
+
+  if (copyTextGrid) {
+    const groups = core.groupByParagraph(page.items);
+    copyTextGrid.innerHTML = groups
+      .map((group) => `<div class="copy-paragraph">${group.items.map((item) => copyCellHtml(item)).join("")}</div>`)
+      .join("");
+  }
+
+  if (copySessionStats) {
+    const updatedAt = Number(state.copyRecordsUpdatedAt) || 0;
+    const updatedText = updatedAt ? new Date(updatedAt).toLocaleString("zh-CN") : "尚未保存";
+    copySessionStats.textContent = `本次抄写：完成 ${summary.done} 字，通过 ${summary.passed} 字，正确率 ${summary.accuracy}%；最近保存：${updatedText}`;
+  }
+}
+
+function recordCopyResult(ordinal, char, isGood, accuracy, dataUrl, userBits, size, outcome) {
+  const core = getCopyCore();
+  state.copyRecords[String(ordinal)] = { isGood: Boolean(isGood), accuracy: Math.max(0, Math.min(100, Math.round(Number(accuracy) || 0))), at: Date.now() };
+  state.copyRecordsUpdatedAt = Date.now();
+  if (dataUrl) {
+    state.copyThumbs[String(ordinal)] = dataUrl;
+    putCopyThumb(copyThumbKey(ordinal), dataUrl);
+  }
+  if (isGood) {
+    addPoints(1);
+    const item = CHAR_MAP.get(char);
+    if (item && outcome && outcome.mlAccepted) {
+      updateCharMlPrototype(char, extractMlFeature(userBits, size));
+    }
+  }
+  if (!core || !state.copyPlan) {
+    saveCopyProgress();
+    renderCopyPanel();
+    return { advanced: false, finished: false };
+  }
+  if (!isGood) {
+    saveCopyProgress();
+    renderCopyPanel();
+    return { advanced: false, finished: false };
+  }
+  const next = core.nextPendingOrdinal(state.copyPlan, state.copyRecords, ordinal + 1);
+  setCopyCursor(next, { scroll: true });
+  return { advanced: true, next, finished: next >= state.copyPlan.totalWritable };
+}
+
+async function judgeCopyChar() {
+  const core = getCopyCore();
+  if (!core || !state.copyPlan || state.copyJudging) return;
+  const ordinal = state.copyCursor;
+  const char = currentCopyChar();
+  if (!char) return;
+  const pad = ensureCopyPad();
+  if (!pad || !pad.strokeCount) {
+    if (copyFeedback) copyFeedback.textContent = "请先写下这个字，再点判定。";
+    return;
+  }
+  state.copyJudging = true;
+  const size = 96;
+  const userCanvas = drawPadStrokesToCanvas(pad, size);
+  const userCtx = userCanvas.getContext("2d");
+  const userBits = normalizeBits(getBinaryData(userCtx, size), size, size, 10);
+  const templateBits = createTemplateBitsForChar(char, size);
+  const handwritingImage = userCanvas.toDataURL("image/png");
+  const attempt = state.copyRetryOrdinal === ordinal ? state.copyRetryAttempt : 0;
+  setJudgeLoading(copyFeedback, copyJudgeBtn, "正在进行判定");
+  try {
+    const ocrOutcome = await resolveOcrJudgeOutcome(char, handwritingImage, "char", [char]);
+    const outcome = ocrOutcome || resolveCharJudgeOutcome(char, userBits, templateBits, attempt);
+    if (outcome.finalDecision === "retry" && attempt < 1) {
+      state.copyRetryOrdinal = ordinal;
+      state.copyRetryAttempt = 1;
+      if (typeof pad.reset === "function") pad.reset();
+      if (copyFeedback) copyFeedback.textContent = "很接近了，请再抄一遍这个字。";
+      return;
+    }
+    const pass = outcome.finalDecision === "pass";
+    const accuracy = ocrOutcome
+      ? normalizeAccuracyPercent(ocrOutcome.accuracyPercent || Math.round(outcome.score * 100))
+      : Math.max(0, Math.min(100, Math.round(outcome.score * 100)));
+    const result = recordCopyResult(ordinal, char, pass, accuracy, handwritingImage, userBits, size, outcome);
+    if (copyFeedback) {
+      if (pass && result && result.finished) {
+        copyFeedback.textContent = `“${char}”判定通过（${getJudgeSourceLabel(outcome.detail)}），这本书已经全部抄完了！`;
+      } else if (pass) {
+        copyFeedback.textContent = `“${char}”判定通过（${getJudgeSourceLabel(outcome.detail)}），已保存到原文旁边，继续抄下一个字。`;
+      } else {
+        copyFeedback.textContent = `“${char}”判定未通过（${getJudgeSourceLabel(outcome.detail)}），可以重写或跳过。`;
+      }
+    }
+  } catch (err) {
+    if (copyFeedback) copyFeedback.textContent = err && err.message ? err.message : "判定失败，请稍后重试。";
+  } finally {
+    state.copyJudging = false;
+    clearJudgeLoading(copyFeedback, copyJudgeBtn);
+  }
+}
+
+function skipCopyChar() {
+  if (!state.copyPlan) return;
+  const next = Math.min(state.copyPlan.totalWritable, state.copyCursor + 1);
+  if (copyFeedback) copyFeedback.textContent = "已跳过这个字，之后可以点击原文中的字回来重抄。";
+  setCopyCursor(next, { scroll: true });
+}
+
+function moveCopyPage(delta) {
+  const core = getCopyCore();
+  if (!core || !state.copyPlan) return;
+  const total = state.copyPlan.totalWritable;
+  const size = state.copyPageSize;
+  const page = core.buildPage(state.copyPlan, state.copyPageStart, size);
+  const targetPage = Math.max(0, Math.min(page.pageCount - 1, page.pageIndex + delta));
+  const pageStart = targetPage * size;
+  const pageEnd = Math.min(total - 1, pageStart + size - 1);
+  let cursor = core.nextPendingOrdinal(state.copyPlan, state.copyRecords, pageStart);
+  if (cursor > pageEnd) cursor = pageStart;
+  setCopyCursor(cursor, { resetPage: true });
+}
+
+function resumeCopySession() {
+  const core = getCopyCore();
+  if (!core || !state.copyPlan) return;
+  const saved = getCopyProgressEntry(state.copyBookId);
+  const cursor = saved
+    ? core.resolveResumeOrdinal(state.copyPlan, state.copyRecords, saved.cursorOrdinal)
+    : state.copyCursor;
+  setCopyCursor(cursor, { resetPage: true, scroll: true });
+  if (copyFeedback) copyFeedback.textContent = `已继续上次的抄写：第 ${Math.min(cursor + 1, state.copyPlan.totalWritable)} 字。`;
+}
+
+function resetCopyBookProgress() {
+  const core = getCopyCore();
+  if (!core || !state.copyPlan) return;
+  const title = state.copyBook && state.copyBook.title ? state.copyBook.title : state.copyBookId;
+  if (!window.confirm(`确定清空《${title}》的抄写记录并从第一个字重抄吗？`)) return;
+  state.copyRecords = {};
+  state.copyThumbs = {};
+  state.copyRecordsUpdatedAt = 0;
+  state.copyPageStart = 0;
+  clearCopyThumbs();
+  saveCopyProgress();
+  setCopyCursor(0, { resetPage: true });
+  if (copyFeedback) copyFeedback.textContent = "已清空本书的抄写记录。";
+}
+
+function resetCopyState() {
+  state.copyBooks = [];
+  state.copyBooksLoaded = false;
+  state.copyBookId = "";
+  state.copyBook = null;
+  state.copyPlan = null;
+  state.copyCursor = 0;
+  state.copyPageStart = 0;
+  state.copyRecords = {};
+  state.copyThumbs = {};
+  state.copyRecordsUpdatedAt = 0;
+  state.copyRetryOrdinal = -1;
+  state.copyRetryAttempt = 0;
+  if (state.copyPad && typeof state.copyPad.reset === "function") state.copyPad.reset();
+  if (copyBookSelect) copyBookSelect.innerHTML = "";
+  if (copyTextGrid) copyTextGrid.innerHTML = "";
+  if (copyPageInfo) copyPageInfo.textContent = "第 0 / 0 页";
+  if (copyProgressText) copyProgressText.textContent = "正在读取书籍列表...";
+}
+
+function speakCopyChar() {
+  const char = currentCopyChar();
+  if (!char) return;
+  speakChineseSegments([{ text: char, rate: 0.8, pitch: 1.04, pauseMs: 120 }], { cancel: true });
+}
+
+function wireCopy() {
+  if (copyBookSelect) {
+    copyBookSelect.addEventListener("change", () => {
+      const bookId = copyBookSelect.value;
+      if (!bookId) return;
+      loadCopyBook(bookId);
+    });
+  }
+  if (copyPageSize) {
+    copyPageSize.addEventListener("change", () => {
+      state.copyPageSize = Math.max(1, Number(copyPageSize.value) || 40);
+      const anchor = Math.min(state.copyCursor, Math.max(0, (state.copyPlan ? state.copyPlan.totalWritable : 0) - 1));
+      state.copyPageStart = Math.floor(anchor / state.copyPageSize) * state.copyPageSize;
+      renderCopyPanel();
+    });
+  }
+  if (copyPrevPage) copyPrevPage.addEventListener("click", () => moveCopyPage(-1));
+  if (copyNextPage) copyNextPage.addEventListener("click", () => moveCopyPage(1));
+  if (copyResumeBtn) copyResumeBtn.addEventListener("click", resumeCopySession);
+  if (copyResetBtn) copyResetBtn.addEventListener("click", resetCopyBookProgress);
+  if (copyTextGrid) {
+    copyTextGrid.addEventListener("click", (event) => {
+      const cell = event.target.closest("[data-copy-ordinal]");
+      if (!cell) return;
+      const ordinal = Number(cell.dataset.copyOrdinal);
+      if (!Number.isFinite(ordinal)) return;
+      setCopyCursor(ordinal, { scroll: true });
+      if (copyFeedback) copyFeedback.textContent = `已切换到第 ${ordinal + 1} 字，可以重抄这一格。`;
+    });
+  }
+  if (copyPlayStroke) copyPlayStroke.addEventListener("click", () => playCopyStrokeDemo());
+  if (copySpeakBtn) copySpeakBtn.addEventListener("click", speakCopyChar);
+  if (copyUndo) {
+    copyUndo.addEventListener("click", () => {
+      const pad = ensureCopyPad();
+      if (!pad || typeof pad.undo !== "function") return;
+      pad.undo();
+    });
+  }
+  if (copyClear) {
+    copyClear.addEventListener("click", () => {
+      const pad = ensureCopyPad();
+      if (pad && typeof pad.reset === "function") pad.reset();
+    });
+  }
+  if (copyJudgeBtn) copyJudgeBtn.addEventListener("click", () => judgeCopyChar());
+  if (copySkip) copySkip.addEventListener("click", skipCopyChar);
+}
+
+
 async function init() {
   await loadLexiconData();
   rebuildLexiconCaches();
@@ -6628,6 +7333,7 @@ async function init() {
   wireAuth();
   wireTabs();
   wireLearn();
+  wireCopy();
   wireReview();
   wireWrongBook();
   wireRecords();

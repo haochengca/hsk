@@ -39,6 +39,115 @@ const MIME = {
   ".ico": "image/x-icon"
 };
 
+const BOOKS_DIR = path.join(ROOT, "books");
+const BOOK_TEXT_CACHE = new Map();
+
+function countBookChars(text) {
+  const matches = String(text || "").match(/[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/g);
+  return matches ? matches.length : 0;
+}
+
+/**
+ * books 目录里的文本多为 GBK/GB18030 编码，这里做一次自动识别：
+ * 优先 UTF-8（含 BOM 直接判定），否则用 GBK 解码，取替换字符更少的结果。
+ */
+function decodeBookBuffer(buf) {
+  if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) {
+    return buf.subarray(3).toString("utf8");
+  }
+  const score = (value) => {
+    const bad = (value.match(/\uFFFD/g) || []).length;
+    return bad;
+  };
+  let gbkText = "";
+  try {
+    gbkText = new TextDecoder("gbk").decode(buf);
+  } catch {
+    gbkText = "";
+  }
+  const utf8Text = buf.toString("utf8");
+  const gbkBad = score(gbkText);
+  const utf8Bad = score(utf8Text);
+  if (utf8Bad === 0 && utf8Bad <= gbkBad && countBookChars(utf8Text) >= countBookChars(gbkText) * 0.9) {
+    return utf8Text;
+  }
+  return gbkText || utf8Text;
+}
+
+function normalizeBookText(text) {
+  let value = String(text || "").replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+  value = value
+    .split("\n")
+    .map((line) => line.replace(/[\s\u3000]+/g, " ").trim())
+    .join("\n");
+  value = value.replace(/\n{3,}/g, "\n\n").trim();
+  // 去掉开头的来源/广告行（如「[某某网 http://... 提供]」）。
+  const lines = value.split("\n");
+  let start = 0;
+  while (start < lines.length && start < 6) {
+    const line = lines[start].trim();
+    if (!line) {
+      start += 1;
+      continue;
+    }
+    if (line.length <= 60 && /(https?:\/\/|www\.|提供|转载)/i.test(line)) {
+      start += 1;
+      continue;
+    }
+    break;
+  }
+  return lines.slice(start).join("\n").trim();
+}
+
+function listBookFiles() {
+  try {
+    return fs
+      .readdirSync(BOOKS_DIR, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && /\.txt$/i.test(entry.name))
+      .map((entry) => entry.name)
+      .sort((a, b) => a.localeCompare(b, "zh-Hans-CN"));
+  } catch {
+    return [];
+  }
+}
+
+function getBookRecord(fileName) {
+  const abs = path.join(BOOKS_DIR, fileName);
+  if (!abs.startsWith(`${BOOKS_DIR}${path.sep}`)) return null;
+  let stat = null;
+  try {
+    stat = fs.statSync(abs);
+  } catch {
+    return null;
+  }
+  const cached = BOOK_TEXT_CACHE.get(fileName);
+  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) return cached;
+  const raw = fs.readFileSync(abs);
+  const text = normalizeBookText(decodeBookBuffer(raw));
+  const record = {
+    id: fileName.replace(/\.txt$/i, ""),
+    title: fileName.replace(/\.txt$/i, ""),
+    fileName,
+    bytes: stat.size,
+    mtimeMs: stat.mtimeMs,
+    revision: `${stat.size}-${Math.floor(stat.mtimeMs)}`,
+    chars: countBookChars(text),
+    text
+  };
+  BOOK_TEXT_CACHE.set(fileName, record);
+  return record;
+}
+
+function findBookRecordById(bookId) {
+  const id = String(bookId || "").trim();
+  if (!id) return null;
+  const fileName = `${id}.txt`;
+  const files = listBookFiles();
+  const match = files.find((name) => name === fileName) || files.find((name) => name.replace(/\.txt$/i, "") === id);
+  if (!match) return null;
+  return getBookRecord(match);
+}
+
 function getDbHealthInfo() {
   if (USE_POSTGRES) {
     let host = "";
@@ -1038,6 +1147,42 @@ async function handleApi(req, res, pathname) {
 
   const auth = getAuthContext(req, db);
   if (!auth) return sendJson(res, 401, { ok: false, message: "未登录或会话已过期" });
+
+  if (req.method === "GET" && pathname === "/api/books") {
+    const books = listBookFiles()
+      .map((name) => getBookRecord(name))
+      .filter(Boolean)
+      .map((record) => ({
+        id: record.id,
+        title: record.title,
+        bytes: record.bytes,
+        chars: record.chars,
+        revision: record.revision
+      }));
+    return sendJson(res, 200, { ok: true, books });
+  }
+
+  if (req.method === "GET" && pathname.startsWith("/api/books/")) {
+    let bookId = "";
+    try {
+      bookId = decodeURIComponent(pathname.slice("/api/books/".length));
+    } catch {
+      return sendJson(res, 400, { ok: false, message: "书籍名称无效" });
+    }
+    const record = findBookRecordById(bookId);
+    if (!record) return sendJson(res, 404, { ok: false, message: "未找到该书籍" });
+    return sendJson(res, 200, {
+      ok: true,
+      book: {
+        id: record.id,
+        title: record.title,
+        bytes: record.bytes,
+        chars: record.chars,
+        revision: record.revision,
+        text: record.text
+      }
+    });
+  }
 
   if (req.method === "POST" && pathname === "/api/change-password") {
     const body = await parseBody(req);

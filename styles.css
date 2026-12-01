@@ -1869,3 +1869,243 @@ body.ipad-landscape-review-scale #review-panel #dictation-writer:not(.word-mode)
     scroll-behavior: auto !important;
   }
 }
+
+/* 抄写练习 */
+.copy-panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.35rem 1rem;
+}
+
+.copy-config {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.6rem;
+  margin-bottom: 0.8rem;
+}
+
+.copy-workbench {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  gap: 1rem;
+  align-items: start;
+}
+
+.copy-text-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  min-height: 420px;
+}
+
+.copy-text-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+
+.copy-hint {
+  margin: 0;
+  color: #506889;
+  font-size: 0.85rem;
+  line-height: 1.5;
+}
+
+.copy-text-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  max-height: 60vh;
+  overflow: auto;
+  padding: 0.2rem 0.1rem 0.7rem;
+}
+
+.copy-paragraph {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.26rem 0.32rem;
+}
+
+.copy-cell {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.14rem;
+  padding: 0.1rem 0.18rem 0.1rem 0.28rem;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.copy-cell-punct {
+  cursor: default;
+  padding: 0 0.04rem;
+  color: #41506b;
+  font-size: 1.02rem;
+}
+
+.copy-cell-origin {
+  font-family: "Noto Serif SC", "Songti SC", serif;
+  font-size: 1.16rem;
+  line-height: 1.25;
+  color: var(--ink);
+}
+
+.copy-cell-written {
+  position: relative;
+  width: 30px;
+  height: 30px;
+  border: 1px dashed rgba(19, 35, 63, 0.22);
+  border-radius: 6px;
+  background: #fff;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+}
+
+.copy-cell-written img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.copy-cell-mark {
+  position: absolute;
+  right: -2px;
+  top: -7px;
+  font-size: 0.78rem;
+  line-height: 1;
+}
+
+.copy-cell.is-good {
+  border-color: rgba(22, 179, 100, 0.45);
+  background: rgba(22, 179, 100, 0.08);
+}
+
+.copy-cell.is-good .copy-cell-mark {
+  color: var(--good);
+}
+
+.copy-cell.is-bad {
+  border-color: rgba(240, 68, 56, 0.45);
+  background: rgba(240, 68, 56, 0.08);
+}
+
+.copy-cell.is-bad .copy-cell-mark {
+  color: var(--warn);
+}
+
+.copy-cell.is-current {
+  border-color: var(--accent);
+  background: rgba(196, 244, 244, 0.45);
+  box-shadow: 0 0 0 3px rgba(0, 168, 168, 0.16);
+}
+
+.copy-cell.is-current .copy-cell-origin {
+  color: #007b7b;
+}
+
+.copy-write-pane {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.35rem;
+  text-align: center;
+  position: sticky;
+  top: 1rem;
+}
+
+.copy-target-label {
+  margin: 0;
+  color: #506889;
+  font-size: 0.82rem;
+  letter-spacing: 0.06em;
+}
+
+.copy-current-char {
+  font-family: "Noto Serif SC", "Songti SC", serif;
+  font-size: 3rem;
+  line-height: 1;
+  min-height: 3.1rem;
+  color: var(--ink);
+}
+
+.copy-current-meta {
+  margin: 0;
+  color: #506889;
+  font-size: 0.9rem;
+  min-height: 1.4em;
+}
+
+.copy-mini-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.4rem;
+  width: 100%;
+}
+
+.copy-stroke-demo {
+  max-width: 180px;
+}
+
+.copy-canvas-wrap {
+  width: 100%;
+}
+
+.copy-canvas-host {
+  position: relative;
+  width: min(300px, 100%);
+  aspect-ratio: 1 / 1;
+  border: 1px dashed rgba(0, 168, 168, 0.4);
+  border-radius: 12px;
+  overflow: hidden;
+  background: #fff;
+}
+
+.copy-canvas-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.4rem;
+  width: 100%;
+}
+
+.copy-feedback {
+  min-height: 1.4em;
+}
+
+#copy-feedback {
+  margin: 0.1rem 0 0;
+  min-height: 1.4em;
+  color: #506889;
+  font-size: 0.9rem;
+}
+
+.copy-session-stats {
+  margin: 0;
+  color: #506889;
+  font-size: 0.85rem;
+}
+
+@media (max-width: 980px) {
+  .copy-workbench {
+    grid-template-columns: 1fr;
+  }
+
+  .copy-write-pane {
+    position: static;
+    order: -1;
+  }
+
+  .copy-text-grid {
+    max-height: none;
+  }
+}
