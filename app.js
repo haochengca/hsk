@@ -6704,6 +6704,8 @@ const COPY_PROGRESS_KEY = "hsk_copy_progress_v1";
 const COPY_LAST_BOOK_KEY = "hsk_copy_last_book_v1";
 const COPY_THUMB_DB_NAME = "hsk_copy_thumbs_v1";
 const COPY_THUMB_STORE = "thumbs";
+// 每行的宽度单位：汉字记 3、标点记 1，约等于 400px，窄屏也不会折行。
+const COPY_ROW_UNIT_LIMIT = 20;
 
 // 抄写记录以服务端为准，localStorage / IndexedDB 只作为本地缓存与离线兜底。
 let copyUploadTimer = 0;
@@ -7209,9 +7211,17 @@ function playCopyStrokeDemo() {
     });
 }
 
+function copyPunctCellHtml(item) {
+  const ch = item.ch;
+  if (ch === " ") return `<span class="copy-cell copy-cell-punct copy-cell-space"> </span>`;
+  return `<span class="copy-cell copy-cell-punct"><span class="copy-cell-origin">${escapeHtmlAttr(ch)}</span></span>`;
+}
+
 function copyCellHtml(item, view) {
-  if (!item || !item.writable) {
-    return `<span class="copy-cell copy-cell-punct">${escapeHtmlAttr(item ? item.ch : "")}</span>`;
+  if (!item) return "";
+  if (!item.writable) {
+    // 标点、字母、数字原样展示，保证每句话完整、不缺字。
+    return copyPunctCellHtml(item);
   }
   const records = view && view.records ? view.records : state.copyRecords;
   const thumbs = view && view.thumbs ? view.thumbs : state.copyThumbs;
@@ -7243,10 +7253,15 @@ function scrollCopyCursorIntoView() {
   if (!copyTextGrid) return;
   const cell = copyTextGrid.querySelector(".copy-cell.is-current");
   if (!cell) return;
+  // 按整行对齐：让当前字所在的一整行可见，避免把一句切成上下两半。
   const gridRect = copyTextGrid.getBoundingClientRect();
   const cellRect = cell.getBoundingClientRect();
-  if (cellRect.top < gridRect.top + 4) copyTextGrid.scrollTop -= gridRect.top + 4 - cellRect.top;
-  else if (cellRect.bottom > gridRect.bottom - 4) copyTextGrid.scrollTop += cellRect.bottom - gridRect.bottom + 4;
+  const row = cell.closest(".copy-row");
+  const rowRect = row ? row.getBoundingClientRect() : cellRect;
+  const rowTop = Math.min(rowRect.top, cellRect.top);
+  const rowBottom = Math.max(rowRect.bottom, cellRect.bottom);
+  if (rowTop < gridRect.top + 4) copyTextGrid.scrollTop -= gridRect.top + 4 - rowTop;
+  else if (rowBottom > gridRect.bottom - 4) copyTextGrid.scrollTop += rowBottom - gridRect.bottom + 4;
 }
 
 function renderCopyPanel() {
@@ -7270,10 +7285,7 @@ function renderCopyPanel() {
   if (copyNextPage) copyNextPage.disabled = page.pageIndex >= page.pageCount - 1;
 
   if (copyTextGrid) {
-    const groups = core.groupByParagraph(page.items);
-    copyTextGrid.innerHTML = groups
-      .map((group) => `<div class="copy-paragraph">${group.items.map((item) => copyCellHtml(item)).join("")}</div>`)
-      .join("");
+    copyTextGrid.innerHTML = renderCopyRows(page, { records: state.copyRecords, thumbs: state.copyThumbs, cursor: state.copyCursor, readonly: false });
   }
   syncCopyPageThumbs();
 
@@ -7282,6 +7294,38 @@ function renderCopyPanel() {
     const updatedText = updatedAt ? new Date(updatedAt).toLocaleString("zh-CN") : "尚未保存";
     copySessionStats.textContent = `本次抄写：完成 ${summary.done} 字，通过 ${summary.passed} 字，正确率 ${summary.accuracy}%；最近保存：${updatedText}`;
   }
+}
+
+/**
+ * 把一页原文按“行”渲染：每行若干个字，行内放不下就换行，
+ * 保证每一句都是完整可见的（不裁切）。
+ */
+function renderCopyRows(page, view) {
+  const core = getCopyCore();
+  if (!core || !page || !Array.isArray(page.items)) return "";
+  const groups = core.groupByParagraph(page.items);
+  return groups
+    .map((group) => {
+      const rows = [];
+      let current = [];
+      let units = 0;
+      group.items.forEach((item) => {
+        // 每个汉字约占 60px，标点约 22px；按“宽度单位”排版，避免一行放不下被折行。
+        const cost = item.writable ? 3 : 1;
+        if (units > 0 && units + cost > COPY_ROW_UNIT_LIMIT) {
+          rows.push(current);
+          current = [];
+          units = 0;
+        }
+        current.push(item);
+        units += cost;
+      });
+      if (current.length) rows.push(current);
+      return `<div class="copy-paragraph">${rows
+        .map((row) => `<div class="copy-row">${row.map((item) => copyCellHtml(item, view)).join("")}</div>`)
+        .join("")}</div>`;
+    })
+    .join("");
 }
 
 function patchCopyThumbImages() {
@@ -7663,9 +7707,7 @@ async function renderCopyReviewPage(seq) {
     cursor: -1,
     readonly: true
   };
-  recordsCopyGrid.innerHTML = groups
-    .map((group) => `<div class="copy-paragraph">${group.items.map((item) => copyCellHtml(item, view)).join("")}</div>`)
-    .join("");
+  recordsCopyGrid.innerHTML = renderCopyRows(page, view);
 }
 
 function wireCopyReview() {

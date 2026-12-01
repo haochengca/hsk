@@ -1919,8 +1919,9 @@ body.ipad-landscape-review-scale #review-panel #dictation-writer:not(.word-mode)
   display: flex;
   flex-direction: column;
   gap: 0.55rem;
-  max-height: 60vh;
-  overflow: auto;
+  /* 整页原文一次显示完整，不再内部裁切 */
+  max-height: none;
+  overflow: visible;
   padding: 0.2rem 0.1rem 0.7rem;
 }
 
@@ -2112,8 +2113,8 @@ body.ipad-landscape-review-scale #review-panel #dictation-writer:not(.word-mode)
 
 /* 家长/记录页：只读抄写对照 */
 .copy-grid-readonly {
-  max-height: 340px;
-  overflow-y: auto;
+  max-height: none;
+  overflow: visible;
 }
 
 .copy-grid-readonly .copy-cell-readonly {
@@ -2135,4 +2136,26 @@ body.ipad-landscape-review-scale #review-panel #dictation-writer:not(.word-mode)
 #records-copy-summary {
   margin: 0.2rem 0 0.5rem;
   color: #33415c;
+}
+
+/* 原文按行排版：一行放不下就换行，句子不会被裁切 */
+.copy-paragraph {
+  display: block;
+}
+
+.copy-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.26rem 0.32rem;
+  margin-bottom: 0.22rem;
+}
+
+.copy-cell-space {
+  min-width: 0.32rem;
+}
+
+.copy-row {
+  width: 100%;
+  box-sizing: border-box;
 }

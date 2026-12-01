@@ -110,48 +110,55 @@
   }
 
   const SENTENCE_END_RE = /[。！？!?…]/;
-  const CLOSING_QUOTE_RE = /[”’"'』」）)\]】》]/;
+  const CLOSING_QUOTE_RE = /[”’"'』」）)\]】》〗]/;
 
   function endsSentence(ch) {
     return SENTENCE_END_RE.test(String(ch || ""));
   }
 
   /**
-   * 往前找到本句开头：同段落内，直到遇到上一句的句末标点或段落边界。
+   * idx 前面（跳过紧跟句末的引号/括号）是不是一个句末？
+   * 例：“走吧。”的 ” 前面是 。，所以 ” 之后是新句子开头。
+   */
+  function isSentenceBoundaryBefore(entries, idx) {
+    let j = idx - 1;
+    while (j >= 0 && CLOSING_QUOTE_RE.test(entries[j].ch)) j -= 1;
+    return j >= 0 && endsSentence(entries[j].ch);
+  }
+
+  /**
+   * 往前找到本句开头，直到遇到上一句的句末标点。
+   * 注意：段落边界不是句子边界。原书里一句话经常跨段——
+   * 上一段以“：”“；”“，”结尾（如“他的愿望其实很简单：”），
+   * 下一段才是这句话的下文；只在段内找会把句子从中间截断，
+   * 屏幕上就会显示半句。所以这里跨段继续找，直到真正的句末。
    */
   function sentenceStartIndex(plan, idx) {
     const entries = plan.entries;
     let i = Math.max(0, Math.min(entries.length - 1, idx));
     while (i > 0) {
-      const cur = entries[i];
-      const prev = entries[i - 1];
-      if (!cur || !prev || prev.para !== cur.para) break;
-      if (endsSentence(prev.ch)) {
-        // cur 是上一句收尾的引号/括号时，页首跳过它，从下一个真正的字开始。
-        if (CLOSING_QUOTE_RE.test(cur.ch)) i += 1;
-        break;
-      }
+      if (isSentenceBoundaryBefore(entries, i)) break;
       i -= 1;
     }
     return i;
   }
 
   /**
-   * 往后找到本句结尾（含句末标点及其后的引号/括号），遇到段落边界即停。
+   * 往后找到本句结尾（含句末标点及其后的引号/括号）。
+   * 同样跨段继续找：本段以“：”“；”“，”结尾时句子还没说完，
+   * 要一直找到下一个真正的句末标点（或全书结尾）才停。
    */
   function sentenceEndIndex(plan, idx) {
     const entries = plan.entries;
     let i = Math.max(0, Math.min(entries.length - 1, idx));
-    while (i < entries.length - 1) {
-      const cur = entries[i];
-      const next = entries[i + 1];
-      if (!next || next.para !== cur.para) break;
-      if (endsSentence(cur.ch)) {
-        while (i + 1 < entries.length && entries[i + 1].para === cur.para && CLOSING_QUOTE_RE.test(entries[i + 1].ch)) {
+    while (i < entries.length) {
+      if (endsSentence(entries[i].ch)) {
+        while (i + 1 < entries.length && CLOSING_QUOTE_RE.test(entries[i + 1].ch)) {
           i += 1;
         }
         break;
       }
+      if (i >= entries.length - 1) break;
       i += 1;
     }
     return i;

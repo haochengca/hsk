@@ -94,3 +94,25 @@ test("serializeProgress 归一化记录与游标", () => {
   assert.equal(saved.cursorOrdinal, 3);
   assert.deepEqual(saved.records["0"], { isGood: true, accuracy: 100, at: 0 });
 });
+
+test("buildPage 跨段补全句子：上一段以冒号结尾时不能截断", () => {
+  // 原书常见写法：一段以“：”引出下一段，下一段才是这句话的下文。
+  const plan = core.buildPlan("他的愿望其实很简单：\n\n一展胸中抱负，足矣。\n\n后来他走了。");
+  const page = core.buildPage(plan, 0, 5);
+  assert.equal(page.items.map((x) => x.ch).join(""), "他的愿望其实很简单：一展胸中抱负，足矣。");
+  // 页首落在本句下文段时，也要往前跨段补到句首
+  const second = core.buildPage(plan, 9, 5);
+  assert.equal(second.items.map((x) => x.ch).join(""), "他的愿望其实很简单：一展胸中抱负，足矣。");
+});
+
+test("buildPage 跨段补全句子：分号列举跨段时找到最后的句号", () => {
+  const plan = core.buildPlan("条件如下；\n\n条件甲；\n\n条件乙。\n\n下一句。");
+  const page = core.buildPage(plan, 0, 4);
+  assert.equal(page.items.map((x) => x.ch).join(""), "条件如下；条件甲；条件乙。");
+});
+
+test("buildPage 跨段补全对话：说道后的引文在下一段", () => {
+  const plan = core.buildPlan("他说道：\n\n“走吧。”\n\n于是出发。");
+  const page = core.buildPage(plan, 0, 3);
+  assert.equal(page.items.map((x) => x.ch).join(""), "他说道：“走吧。”");
+});
