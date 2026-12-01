@@ -7304,14 +7304,19 @@ async function syncCopyPageThumbs() {
   const core = getCopyCore();
   if (!core || !state.copyPlan || !state.copyBookId || !state.auth.token) return;
   const page = core.buildPage(state.copyPlan, state.copyPageStart, state.copyPageSize);
+  // 页面向前后扩到了句子的边界，缩略图要按实际显示的字的范围取。
+  const ordinals = page.items.filter((item) => item.writable).map((item) => item.ordinal);
+  if (!ordinals.length) return;
+  const from = Math.min.apply(null, ordinals);
+  const to = Math.max.apply(null, ordinals);
   const missing = [];
-  for (let ordinal = page.startOrdinal; ordinal <= page.endOrdinal; ordinal += 1) {
+  for (let ordinal = from; ordinal <= to; ordinal += 1) {
     if (!state.copyThumbs[String(ordinal)]) missing.push(ordinal);
   }
   if (!missing.length) return;
   const revision = state.copyBook && state.copyBook.revision ? state.copyBook.revision : "";
   const seq = (copyThumbFetchSeq += 1);
-  const thumbs = await fetchCopyPageThumbs(state.copyBookId, revision, page.startOrdinal, page.endOrdinal);
+  const thumbs = await fetchCopyPageThumbs(state.copyBookId, revision, from, to);
   if (seq !== copyThumbFetchSeq) return;
   let changed = false;
   Object.keys(thumbs).forEach((ordinal) => {
@@ -7488,6 +7493,7 @@ function speakCopyChar() {
 
 
 const COPY_REVIEW_PAGE_SIZE = 20;
+let copyReviewSeq = 0;
 
 function copyReviewTargets() {
   const targets = [];
@@ -7548,6 +7554,7 @@ async function renderCopyReviewPanel() {
     }
   }
   const target = recordsCopyTarget && recordsCopyTarget.value ? recordsCopyTarget.value : targets[0].username;
+  const seq = (copyReviewSeq += 1);
   state.copyReview.target = target;
   await ensureCopyBooksMeta();
   recordsCopySummary.textContent = "正在读取抄写记录...";
@@ -7556,11 +7563,13 @@ async function renderCopyReviewPanel() {
     const suffix = target === state.auth.username ? "" : `?username=${encodeURIComponent(target)}`;
     overview = await apiRequest(`/api/copy/overview${suffix}`);
   } catch (err) {
+    if (seq !== copyReviewSeq) return;
     recordsCopySummary.textContent = err && err.message ? err.message : "抄写记录读取失败";
     recordsCopyGrid.innerHTML = "";
     recordsCopyBook && (recordsCopyBook.innerHTML = "");
     return;
   }
+  if (seq !== copyReviewSeq) return;
   const books = Array.isArray(overview.books) ? overview.books.slice() : [];
   books.sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
   state.copyReview.books = books;
@@ -7592,6 +7601,7 @@ async function renderCopyReviewPanel() {
 async function loadCopyReviewBook(bookId, target) {
   const core = getCopyCore();
   if (!core || !bookId) return;
+  const seq = (copyReviewSeq += 1);
   state.copyReview.bookId = bookId;
   const summaryEntry = state.copyReview.books.find((book) => book.bookId === bookId);
   try {
@@ -7603,9 +7613,11 @@ async function loadCopyReviewBook(bookId, target) {
       plan = { plan: core.buildPlan(book.text), revision: book.revision, title: book.title };
       state.copyReview.planCache[bookId] = plan;
     }
+    if (seq !== copyReviewSeq) return;
     const suffix = target === state.auth.username ? "" : `?username=${encodeURIComponent(target)}`;
     const progressResp = await apiRequest(`/api/copy/progress/${encodeURIComponent(bookId)}${suffix}`);
     const progress = progressResp && progressResp.progress ? progressResp.progress : null;
+    if (seq !== copyReviewSeq) return;
     if (!progress) throw new Error("还没有抄写记录");
     state.copyReview.plan = plan.plan;
     state.copyReview.revision = progress.revision || plan.revision || "";
@@ -7619,14 +7631,15 @@ async function loadCopyReviewBook(bookId, target) {
     recordsCopySummary.textContent = `${target === state.auth.username ? "你" : target}《${plan.title}》：共 ${total} 字，已抄 ${summary.done}，通过 ${summary.passed}，未通过 ${summary.failed}，正确率 ${summary.accuracy}%${
       updatedAt ? `，最近 ${new Date(updatedAt).toLocaleString("zh-CN")}` : ""
     }`;
-    await renderCopyReviewPage();
+    await renderCopyReviewPage(seq);
   } catch (err) {
+    if (seq !== copyReviewSeq) return;
     recordsCopySummary.textContent = err && err.message ? err.message : "抄写记录读取失败";
     recordsCopyGrid.innerHTML = "";
   }
 }
 
-async function renderCopyReviewPage() {
+async function renderCopyReviewPage(seq) {
   const core = getCopyCore();
   if (!core || !state.copyReview.plan || !recordsCopyGrid) return;
   const page = core.buildPage(state.copyReview.plan, state.copyReview.pageStart, COPY_REVIEW_PAGE_SIZE);
@@ -7641,6 +7654,7 @@ async function renderCopyReviewPage() {
     page.endOrdinal,
     state.copyReview.target
   );
+  if (seq != null && seq !== copyReviewSeq) return;
   state.copyReview.thumbs = thumbs;
   const groups = core.groupByParagraph(page.items);
   const view = {
@@ -7671,13 +7685,13 @@ function wireCopyReview() {
   if (recordsCopyPrev) {
     recordsCopyPrev.addEventListener("click", () => {
       state.copyReview.pageStart = Math.max(0, state.copyReview.pageStart - COPY_REVIEW_PAGE_SIZE);
-      renderCopyReviewPage();
+      renderCopyReviewPage(copyReviewSeq);
     });
   }
   if (recordsCopyNext) {
     recordsCopyNext.addEventListener("click", () => {
       state.copyReview.pageStart += COPY_REVIEW_PAGE_SIZE;
-      renderCopyReviewPage();
+      renderCopyReviewPage(copyReviewSeq);
     });
   }
 }

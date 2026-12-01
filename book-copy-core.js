@@ -109,8 +109,57 @@
     return num;
   }
 
+  const SENTENCE_END_RE = /[。！？!?…]/;
+  const CLOSING_QUOTE_RE = /[”’"'』」）)\]】》]/;
+
+  function endsSentence(ch) {
+    return SENTENCE_END_RE.test(String(ch || ""));
+  }
+
   /**
-   * 取某一页：按“可写字数”分页，但返回的是从该页首字到页尾字之间的完整原文片段。
+   * 往前找到本句开头：同段落内，直到遇到上一句的句末标点或段落边界。
+   */
+  function sentenceStartIndex(plan, idx) {
+    const entries = plan.entries;
+    let i = Math.max(0, Math.min(entries.length - 1, idx));
+    while (i > 0) {
+      const cur = entries[i];
+      const prev = entries[i - 1];
+      if (!cur || !prev || prev.para !== cur.para) break;
+      if (endsSentence(prev.ch)) {
+        // cur 是上一句收尾的引号/括号时，页首跳过它，从下一个真正的字开始。
+        if (CLOSING_QUOTE_RE.test(cur.ch)) i += 1;
+        break;
+      }
+      i -= 1;
+    }
+    return i;
+  }
+
+  /**
+   * 往后找到本句结尾（含句末标点及其后的引号/括号），遇到段落边界即停。
+   */
+  function sentenceEndIndex(plan, idx) {
+    const entries = plan.entries;
+    let i = Math.max(0, Math.min(entries.length - 1, idx));
+    while (i < entries.length - 1) {
+      const cur = entries[i];
+      const next = entries[i + 1];
+      if (!next || next.para !== cur.para) break;
+      if (endsSentence(cur.ch)) {
+        while (i + 1 < entries.length && entries[i + 1].para === cur.para && CLOSING_QUOTE_RE.test(entries[i + 1].ch)) {
+          i += 1;
+        }
+        break;
+      }
+      i += 1;
+    }
+    return i;
+  }
+
+  /**
+   * 取某一页：按“可写字数”分页，但显示范围会向前后扩到句子边界，
+   * 保证每页看到的原文至少是完整的句子（超出页容量的长句子会整句展示）。
    */
   function buildPage(plan, startOrdinal, pageSize) {
     const total = Math.max(0, Number(plan && plan.totalWritable) || 0);
@@ -122,11 +171,18 @@
     const pageEnd = Math.min(total - 1, pageStart + size - 1);
     const firstIdx = plan.entryIndexOfOrdinal[pageStart];
     const lastIdx = plan.entryIndexOfOrdinal[pageEnd];
-    const items = plan.entries.slice(firstIdx, lastIdx + 1);
+    if (firstIdx == null || lastIdx == null) {
+      return { items: [], startOrdinal: pageStart, endOrdinal: pageEnd, pageIndex, pageCount: Math.ceil(total / size), total };
+    }
+    const fromIdx = sentenceStartIndex(plan, firstIdx);
+    const toIdx = Math.max(fromIdx, sentenceEndIndex(plan, lastIdx));
+    const items = plan.entries.slice(fromIdx, toIdx + 1);
     return {
       items,
       startOrdinal: pageStart,
       endOrdinal: pageEnd,
+      firstEntryIndex: fromIdx,
+      lastEntryIndex: toIdx,
       pageIndex,
       pageCount: Math.ceil(total / size),
       total

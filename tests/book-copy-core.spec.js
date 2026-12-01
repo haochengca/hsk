@@ -32,11 +32,27 @@ test("buildPage 按可写字数分页并保留页内标点", () => {
   const page = core.buildPage(plan, 0, 5);
   assert.equal(page.startOrdinal, 0);
   assert.equal(page.endOrdinal, 4);
-  assert.equal(page.items.map((x) => x.ch).join(""), "一二三，四五");
+  assert.equal(page.items.map((x) => x.ch).join(""), "一二三，四五六。");
   assert.equal(page.pageCount, 2);
   const second = core.buildPage(plan, 5, 5);
   assert.equal(second.pageIndex, 1);
-  assert.equal(second.items.map((x) => x.ch).join(""), "六。七八九");
+  assert.equal(second.items.map((x) => x.ch).join(""), "一二三，四五六。七八九");
+});
+
+test("buildPage 至少展示一个完整句子", () => {
+  const plan = core.buildPlan("今天天气很好。我们去公园玩吧！明天见");
+  const first = core.buildPage(plan, 0, 3);
+  assert.equal(first.items.map((x) => x.ch).join(""), "今天天气很好。");
+  const second = core.buildPage(plan, 6, 3);
+  assert.equal(second.items.map((x) => x.ch).join(""), "我们去公园玩吧！");
+  const third = core.buildPage(plan, 15, 3);
+  assert.equal(third.items.map((x) => x.ch).join(""), "明天见");
+});
+
+test("buildPage 句末引号与括号跟随句子", () => {
+  const plan = core.buildPlan("他说：“走吧。”于是我们出发了。");
+  const page = core.buildPage(plan, 0, 3);
+  assert.equal(page.items.map((x) => x.ch).join(""), "他说：“走吧。”");
 });
 
 test("summarize 统计完成数、通过率", () => {

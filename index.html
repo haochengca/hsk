@@ -10,7 +10,7 @@
       href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@400;500;700&family=Outfit:wght@400;500;600;700&family=Sora:wght@500;600;700&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="styles.css?v=20260530-copy" />
+    <link rel="stylesheet" href="styles.css?v=20260530-sentence" />
   </head>
   <body>
     <div class="bg-shape shape-a"></div>
@@ -320,7 +320,7 @@
               <h3>原文与抄写对照</h3>
               <p id="copy-page-info">第 0 / 0 页</p>
             </div>
-            <p class="copy-hint">逐个抄写书里的字：左边是原文字，右边是抄写结果，判定后自动跳到下一个字。点击原文中的字可回到该字重抄。</p>
+            <p class="copy-hint">逐个抄写书里的字：左边是原文字，右边是抄写结果，判定后自动跳到下一个字。点击原文中的字可回到该字重抄。每页会自动对齐到句子边界，看到的原文至少是完整的一整句。</p>
             <div id="copy-text-grid" class="copy-text-grid" aria-label="原文与抄写对照区"></div>
           </article>
 
@@ -670,8 +670,8 @@
 
     <script src="https://unpkg.com/hanzi-writer@3.7/dist/hanzi-writer.min.js"></script>
     <script src="review-state.js?v=20260401-records-chart"></script>
-    <script src="book-copy-core.js?v=20260530-copy"></script>
+    <script src="book-copy-core.js?v=20260530-sentence"></script>
     <script src="recognition-core.js?v=20260401-records-chart"></script>
-    <script src="app.js?v=20260530-copy"></script>
+    <script src="app.js?v=20260530-sentence"></script>
   </body>
 </html>
