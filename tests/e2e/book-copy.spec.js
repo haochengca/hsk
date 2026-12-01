@@ -12,6 +12,7 @@ const PASSWORD = "study123";
 let serverProcess;
 let tempDir;
 let childUsername;
+let parentUsername;
 
 async function waitForServer(url, timeoutMs = 15000) {
   const startedAt = Date.now();
@@ -33,6 +34,14 @@ async function createUser(payload) {
   });
   const body = await response.json();
   if (!response.ok || body.ok === false) throw new Error(body.message || "register failed");
+}
+
+async function login(page, username) {
+  await page.goto(BASE_URL, { waitUntil: "networkidle" });
+  await page.fill("#auth-username", username);
+  await page.fill("#auth-password", PASSWORD);
+  await page.click("#auth-login");
+  await expect(page.locator("#app-shell")).toBeVisible();
 }
 
 async function drawScribble(page, selector) {
@@ -86,7 +95,7 @@ test.beforeAll(async () => {
   await waitForServer(`${BASE_URL}/`);
 
   const stamp = Date.now();
-  const parentUsername = `copy_parent_${stamp}`;
+  parentUsername = `copy_parent_${stamp}`;
   childUsername = `copy_child_${stamp}`;
   await createUser({ username: parentUsername, password: PASSWORD, role: "parent", linkedParentUsername: "" });
   await createUser({ username: childUsername, password: PASSWORD, role: "child", linkedParentUsername: parentUsername });
@@ -97,13 +106,9 @@ test.afterAll(async () => {
   if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true });
 });
 
-test("抄写：逐字判定、原文旁保留抄写字、刷新后继续", async ({ page }) => {
+test("抄写：逐字判定、原文旁保留抄写字、刷新续抄、换设备恢复与家长查看", async ({ page, browser }) => {
   test.setTimeout(120000);
-  await page.goto(BASE_URL, { waitUntil: "networkidle" });
-  await page.fill("#auth-username", childUsername);
-  await page.fill("#auth-password", PASSWORD);
-  await page.click("#auth-login");
-  await expect(page.locator("#app-shell")).toBeVisible();
+  await login(page, childUsername);
 
   await openCopyBook(page);
   await expect(page.locator("#copy-page-info")).toContainText("页");
@@ -147,4 +152,40 @@ test("抄写：逐字判定、原文旁保留抄写字、刷新后继续", async
   await page.locator("#copy-text-grid .copy-cell").first().click();
   await expect(page.locator("#copy-current-char")).not.toHaveText("—");
   await page.click("#copy-skip");
+
+  // 抄写记录已写入服务端（不再只存在浏览器本地）
+  const serverState = await page.evaluate(async () => {
+    const bookId = state.copyBookId;
+    const resp = await fetch(`/api/copy/progress/${encodeURIComponent(bookId)}`, {
+      headers: { Authorization: `Bearer ${state.auth.token}` }
+    });
+    return resp.json();
+  });
+  expect(serverState.ok).toBe(true);
+  expect(serverState.progress).toBeTruthy();
+  expect(Object.keys(serverState.progress.cells).length).toBe(1);
+
+  // 换一个浏览器（全新存储）登录同一账号，应从服务端恢复
+  const otherContext = await browser.newContext();
+  const otherPage = await otherContext.newPage();
+  await login(otherPage, childUsername);
+  await otherPage.click('.tab[data-tab="copy"]');
+  await expect(otherPage.locator("#copy-text-grid .copy-cell").first()).toBeVisible({ timeout: 20000 });
+  await expect(otherPage.locator("#copy-progress-text")).toContainText("已抄 1");
+  await expect(otherPage.locator("#copy-text-grid .copy-cell-written img").first()).toBeVisible({ timeout: 20000 });
+  await otherContext.close();
+
+  // 家长在记录页可以看到孩子的抄写记录与抄写缩略图
+  const parentContext = await browser.newContext();
+  const parentPage = await parentContext.newPage();
+  await login(parentPage, parentUsername);
+  await parentPage.click('.tab[data-tab="records"]');
+  await expect(parentPage.locator("#records-copy-card")).toBeVisible();
+  const targetSelect = parentPage.locator("#records-copy-target");
+  await expect(targetSelect.locator("option")).not.toHaveCount(0);
+  await targetSelect.selectOption(childUsername);
+  await expect(parentPage.locator("#records-copy-summary")).toContainText("已抄 1", { timeout: 20000 });
+  await expect(parentPage.locator("#records-copy-grid .copy-cell-written img").first()).toBeVisible({ timeout: 20000 });
+  await parentContext.close();
 });
+

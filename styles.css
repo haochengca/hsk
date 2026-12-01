@@ -2109,3 +2109,30 @@ body.ipad-landscape-review-scale #review-panel #dictation-writer:not(.word-mode)
     max-height: none;
   }
 }
+
+/* 家长/记录页：只读抄写对照 */
+.copy-grid-readonly {
+  max-height: 340px;
+  overflow-y: auto;
+}
+
+.copy-grid-readonly .copy-cell-readonly {
+  cursor: default;
+  border-color: rgba(19, 35, 63, 0.14);
+  background: rgba(255, 255, 255, 0.72);
+}
+
+.copy-grid-readonly .copy-cell-readonly.is-good {
+  border-color: rgba(22, 179, 100, 0.45);
+  background: rgba(22, 179, 100, 0.08);
+}
+
+.copy-grid-readonly .copy-cell-readonly.is-bad {
+  border-color: rgba(214, 69, 69, 0.4);
+  background: rgba(214, 69, 69, 0.07);
+}
+
+#records-copy-summary {
+  margin: 0.2rem 0 0.5rem;
+  color: #33415c;
+}

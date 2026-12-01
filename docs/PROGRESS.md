@@ -1,5 +1,14 @@
 # 项目进度（执行与验证）
 
+## 本轮任务执行状态（2026-05-30，抄写记录上云）
+| 任务 | 状态 | 实现文件 | 验证结果 |
+|---|---|---|---|
+| 抄写记录改为服务端持久化 | 已完成 | `server.js` | 通过：`GET/PUT/DELETE /api/copy/progress/:bookId`，`userData.copyProgress` 按 bookId 分桶 |
+| 抄写缩略图落盘 | 已完成 | `server.js` | 通过：`PUT /api/copy/thumb/:bookId/:ordinal`、`GET /api/copy/thumbs/:bookId`，文件落在 `data/copy_thumbs/` |
+| 家长查看孩子抄写 | 已完成 | `server.js` `index.html` `app.js` `styles.css` | 通过：`GET /api/copy/overview` 与带 `?username=` 的只读接口，记录页新增“抄写记录”卡片 |
+| 前端以服务端为准并保留本地缓存 | 已完成 | `app.js` | 通过：E2E 验证换浏览器登录后恢复到同一进度与缩略图 |
+| 修复用户数据保存冲掉抄写进度 | 已完成 | `server.js` | 通过：`PUT /api/user-data` 保留已有 `copyProgress` |
+
 ## 本轮任务执行状态（2026-05-30）
 | 任务 | 状态 | 实现文件 | 验证结果 |
 |---|---|---|---|

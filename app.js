@@ -503,7 +503,17 @@ const state = {
   copyStrokeChar: "",
   copyRetryOrdinal: -1,
   copyRetryAttempt: 0,
-  copyLoadingBook: false
+  copyLoadingBook: false,
+  copyReview: {
+    target: "",
+    bookId: "",
+    books: [],
+    plan: null,
+    records: {},
+    thumbs: {},
+    pageStart: 0,
+    planCache: {}
+  }
 };
 
 function scheduleBackgroundTask(fn, timeout = 200) {
@@ -557,7 +567,10 @@ function renderTabContent(tab, options = {}) {
   }
   if (currentTab === "admin-wrong") renderAdminWrongBookPanel();
   if (currentTab === "admin-items") renderAdminItemsPanel();
-  if (currentTab === "records") renderUserRecords();
+  if (currentTab === "records") {
+    renderUserRecords();
+    renderCopyReviewPanel();
+  }
 
   state.renderedTabs[currentTab] = true;
 }
@@ -770,6 +783,16 @@ const copyJudgeBtn = document.getElementById("copy-judge");
 const copySkip = document.getElementById("copy-skip");
 const copyFeedback = document.getElementById("copy-feedback");
 const copySessionStats = document.getElementById("copy-session-stats");
+
+const recordsCopyCard = document.getElementById("records-copy-card");
+const recordsCopyTarget = document.getElementById("records-copy-target");
+const recordsCopyBook = document.getElementById("records-copy-book");
+const recordsCopyRefresh = document.getElementById("records-copy-refresh");
+const recordsCopySummary = document.getElementById("records-copy-summary");
+const recordsCopyGrid = document.getElementById("records-copy-grid");
+const recordsCopyPrev = document.getElementById("records-copy-prev");
+const recordsCopyNext = document.getElementById("records-copy-next");
+const recordsCopyPageInfo = document.getElementById("records-copy-page-info");
 
 const rewardPanel = rewardText && typeof rewardText.closest === "function" ? rewardText.closest(".top-reward") : null;
 const pointsGainFx = document.getElementById("points-gain-fx");
@@ -6682,6 +6705,110 @@ const COPY_LAST_BOOK_KEY = "hsk_copy_last_book_v1";
 const COPY_THUMB_DB_NAME = "hsk_copy_thumbs_v1";
 const COPY_THUMB_STORE = "thumbs";
 
+// 抄写记录以服务端为准，localStorage / IndexedDB 只作为本地缓存与离线兜底。
+let copyUploadTimer = 0;
+let copyThumbUploadQueue = [];
+let copyThumbUploading = false;
+let copyThumbFetchSeq = 0;
+
+function copyCellsFromRecords(records) {
+  const cells = {};
+  Object.keys(records || {}).forEach((key) => {
+    const row = records[key];
+    if (!row) return;
+    cells[key] = [row.isGood ? 1 : 0, Math.max(0, Math.min(100, Math.round(Number(row.accuracy) || 0))), Number(row.at) || 0];
+  });
+  return cells;
+}
+
+function copyRecordsFromCells(cells) {
+  const core = getCopyCore();
+  const map = {};
+  Object.keys(cells || {}).forEach((key) => {
+    const value = cells[key];
+    if (!Array.isArray(value) || value.length < 3) return;
+    map[key] = { isGood: Boolean(value[0]), accuracy: Number(value[1]) || 0, at: Number(value[2]) || 0 };
+  });
+  return core ? core.normalizeRecords(map) : map;
+}
+
+async function fetchCopyProgressFromServer(bookId) {
+  if (!state.auth.token || !bookId) return null;
+  try {
+    const resp = await apiRequest(`/api/copy/progress/${encodeURIComponent(bookId)}`);
+    return resp && resp.progress ? resp.progress : null;
+  } catch {
+    return null;
+  }
+}
+
+function buildCopyProgressPayload() {
+  return {
+    revision: state.copyBook && state.copyBook.revision ? state.copyBook.revision : "",
+    totalWritable: state.copyPlan ? state.copyPlan.totalWritable : 0,
+    cursorOrdinal: state.copyCursor,
+    updatedAt: Date.now(),
+    cells: copyCellsFromRecords(state.copyRecords)
+  };
+}
+
+function flushCopyUpload() {
+  copyUploadTimer = 0;
+  if (!state.auth.token || !state.copyBookId || !state.copyPlan) return;
+  const payload = buildCopyProgressPayload();
+  apiRequest(`/api/copy/progress/${encodeURIComponent(state.copyBookId)}`, {
+    method: "PUT",
+    body: JSON.stringify(payload)
+  }).catch((err) => {
+    console.warn("copy progress upload failed:", err && err.message ? err.message : err);
+  });
+}
+
+function scheduleCopyUpload() {
+  if (!state.auth.token || !state.copyBookId || !state.copyPlan) return;
+  if (copyUploadTimer) clearTimeout(copyUploadTimer);
+  copyUploadTimer = window.setTimeout(flushCopyUpload, 400);
+}
+
+function queueCopyThumbUpload(ordinal, dataUrl, revision) {
+  if (!state.auth.token || !state.copyBookId || !dataUrl) return;
+  copyThumbUploadQueue.push({
+    bookId: state.copyBookId,
+    revision: String(revision || ""),
+    ordinal: Math.max(0, Math.floor(Number(ordinal) || 0)),
+    dataUrl
+  });
+  if (!copyThumbUploading) drainCopyThumbUploads();
+}
+
+async function drainCopyThumbUploads() {
+  if (copyThumbUploading) return;
+  copyThumbUploading = true;
+  while (copyThumbUploadQueue.length) {
+    const job = copyThumbUploadQueue.shift();
+    try {
+      await apiRequest(`/api/copy/thumb/${encodeURIComponent(job.bookId)}/${job.ordinal}`, {
+        method: "PUT",
+        body: JSON.stringify({ revision: job.revision, dataUrl: job.dataUrl })
+      });
+    } catch (err) {
+      console.warn("copy thumb upload failed:", err && err.message ? err.message : err);
+    }
+  }
+  copyThumbUploading = false;
+}
+
+async function fetchCopyPageThumbs(bookId, revision, from, to, username) {
+  const params = [`revision=${encodeURIComponent(revision || "")}`, `from=${from}`, `to=${to}`];
+  if (username) params.push(`username=${encodeURIComponent(username)}`);
+  try {
+    const resp = await apiRequest(`/api/copy/thumbs/${encodeURIComponent(bookId)}?${params.join("&")}`);
+    return resp && resp.thumbs ? resp.thumbs : {};
+  } catch {
+    return {};
+  }
+}
+
 function getCopyCore() {
   return window.BookCopyCore || null;
 }
@@ -6720,6 +6847,7 @@ function saveCopyProgress() {
   } catch (err) {
     console.warn("copy progress save failed:", err && err.message ? err.message : err);
   }
+  scheduleCopyUpload();
 }
 
 function loadCopyLastBookId() {
@@ -6770,7 +6898,7 @@ function copyThumbKey(ordinal) {
   return `${copyThumbScopePrefix()}${ordinal}`;
 }
 
-function putCopyThumb(key, dataUrl) {
+function putCopyThumb(key, dataUrl, options = {}) {
   openCopyThumbDb().then((db) => {
     if (!db || !dataUrl) return;
     try {
@@ -6778,6 +6906,10 @@ function putCopyThumb(key, dataUrl) {
       tx.objectStore(COPY_THUMB_STORE).put(dataUrl, key);
     } catch {}
   });
+  if (!options.localOnly) {
+    const ordinal = Number(String(key || "").split("|").pop());
+    if (Number.isFinite(ordinal)) queueCopyThumbUpload(ordinal, dataUrl, state.copyBook && state.copyBook.revision);
+  }
 }
 
 function loadCopyThumbs() {
@@ -6879,7 +7011,18 @@ async function ensureCopyBooksLoaded() {
       return;
     }
     const lastBookId = loadCopyLastBookId();
-    const targetId = state.copyBooks.some((book) => book.id === lastBookId) ? lastBookId : state.copyBookId;
+    let targetId = state.copyBooks.some((book) => book.id === lastBookId) ? lastBookId : "";
+    if (!targetId) {
+      // 换设备/换浏览器时本地没有“上次书籍”，用服务端最近有抄写记录的那本续上。
+      try {
+        const overview = await apiRequest("/api/copy/overview");
+        const recent = (Array.isArray(overview.books) ? overview.books : [])
+          .slice()
+          .sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0))[0];
+        if (recent && state.copyBooks.some((book) => book.id === recent.bookId)) targetId = recent.bookId;
+      } catch {}
+    }
+    if (!targetId) targetId = state.copyBooks[0] ? state.copyBooks[0].id : "";
     if (targetId && targetId !== state.copyBookId) {
       if (copyBookSelect) copyBookSelect.value = targetId;
       loadCopyBook(targetId);
@@ -6906,10 +7049,28 @@ async function loadCopyBook(bookId) {
     state.copyPlan = core.buildPlan(book.text);
     state.copyPageSize = Number(copyPageSize && copyPageSize.value) || 40;
     const saved = getCopyProgressEntry(book.id);
-    const sameRevision = Boolean(saved && (!saved.revision || saved.revision === book.revision));
-    state.copyRecords = sameRevision ? core.normalizeRecords(saved.records) : {};
-    state.copyCursor = sameRevision
-      ? core.resolveResumeOrdinal(state.copyPlan, state.copyRecords, saved.cursorOrdinal)
+    const serverProgress = await fetchCopyProgressFromServer(book.id);
+    const localValid = Boolean(saved && (!saved.revision || saved.revision === book.revision));
+    const serverValid = Boolean(serverProgress && (!serverProgress.revision || serverProgress.revision === book.revision));
+    const localAt = localValid ? Number(saved.updatedAt) || 0 : -1;
+    const serverAt = serverValid ? Number(serverProgress.updatedAt) || 0 : -1;
+    let chosen = null;
+    if (serverValid && serverAt >= localAt) {
+      chosen = {
+        records: copyRecordsFromCells(serverProgress.cells),
+        cursorOrdinal: serverProgress.cursorOrdinal,
+        source: "server"
+      };
+    } else if (localValid) {
+      chosen = {
+        records: core.normalizeRecords(saved.records),
+        cursorOrdinal: saved.cursorOrdinal,
+        source: "local"
+      };
+    }
+    state.copyRecords = chosen ? chosen.records : {};
+    state.copyCursor = chosen
+      ? core.resolveResumeOrdinal(state.copyPlan, state.copyRecords, chosen.cursorOrdinal)
       : 0;
     state.copyPageStart = Math.floor(Math.min(state.copyCursor, Math.max(0, state.copyPlan.totalWritable - 1)) / state.copyPageSize) * state.copyPageSize;
     state.copyThumbs = await loadCopyThumbs();
@@ -7048,24 +7209,33 @@ function playCopyStrokeDemo() {
     });
 }
 
-function copyCellHtml(item) {
+function copyCellHtml(item, view) {
   if (!item || !item.writable) {
     return `<span class="copy-cell copy-cell-punct">${escapeHtmlAttr(item ? item.ch : "")}</span>`;
   }
-  const record = state.copyRecords[String(item.ordinal)];
-  const thumb = state.copyThumbs[String(item.ordinal)];
+  const records = view && view.records ? view.records : state.copyRecords;
+  const thumbs = view && view.thumbs ? view.thumbs : state.copyThumbs;
+  const cursor = view && Number.isFinite(Number(view.cursor)) ? Number(view.cursor) : state.copyCursor;
+  const readonly = Boolean(view && view.readonly);
+  const record = records[String(item.ordinal)];
+  const thumb = thumbs[String(item.ordinal)];
   const classes = ["copy-cell"];
+  if (readonly) classes.push("copy-cell-readonly");
   if (record && record.isGood) classes.push("is-good");
   else if (record) classes.push("is-bad");
-  if (item.ordinal === state.copyCursor) classes.push("is-current");
+  if (!readonly && item.ordinal === cursor) classes.push("is-current");
   const mark = record ? (record.isGood ? "✓" : "✗") : "";
   const image = thumb
     ? `<img src="${escapeHtmlAttr(thumb)}" alt="${escapeHtmlAttr(item.ch)}的抄写" />`
     : "";
-  return `<button type="button" class="${classes.join(" ")}" data-copy-ordinal="${item.ordinal}" title="第 ${item.ordinal + 1} 字：${escapeHtmlAttr(item.ch)}">
-    <span class="copy-cell-origin">${escapeHtmlAttr(item.ch)}</span>
+  const inner = `<span class="copy-cell-origin">${escapeHtmlAttr(item.ch)}</span>
     <span class="copy-cell-written">${image}</span>
-    <span class="copy-cell-mark">${mark}</span>
+    <span class="copy-cell-mark">${mark}</span>`;
+  if (readonly) {
+    return `<span class="${classes.join(" ")}" title="第 ${item.ordinal + 1} 字：${escapeHtmlAttr(item.ch)}">${inner}</span>`;
+  }
+  return `<button type="button" class="${classes.join(" ")}" data-copy-ordinal="${item.ordinal}" title="第 ${item.ordinal + 1} 字：${escapeHtmlAttr(item.ch)}">
+    ${inner}
   </button>`;
 }
 
@@ -7105,12 +7275,52 @@ function renderCopyPanel() {
       .map((group) => `<div class="copy-paragraph">${group.items.map((item) => copyCellHtml(item)).join("")}</div>`)
       .join("");
   }
+  syncCopyPageThumbs();
 
   if (copySessionStats) {
     const updatedAt = Number(state.copyRecordsUpdatedAt) || 0;
     const updatedText = updatedAt ? new Date(updatedAt).toLocaleString("zh-CN") : "尚未保存";
     copySessionStats.textContent = `本次抄写：完成 ${summary.done} 字，通过 ${summary.passed} 字，正确率 ${summary.accuracy}%；最近保存：${updatedText}`;
   }
+}
+
+function patchCopyThumbImages() {
+  if (!copyTextGrid) return;
+  copyTextGrid.querySelectorAll("[data-copy-ordinal]").forEach((cell) => {
+    const ordinal = String(cell.dataset.copyOrdinal || "");
+    const slot = cell.querySelector(".copy-cell-written");
+    if (!slot || slot.querySelector("img")) return;
+    const url = state.copyThumbs[ordinal];
+    if (!url) return;
+    const img = document.createElement("img");
+    const origin = cell.querySelector(".copy-cell-origin");
+    img.src = url;
+    img.alt = `${origin ? origin.textContent : ""}的抄写`;
+    slot.appendChild(img);
+  });
+}
+
+async function syncCopyPageThumbs() {
+  const core = getCopyCore();
+  if (!core || !state.copyPlan || !state.copyBookId || !state.auth.token) return;
+  const page = core.buildPage(state.copyPlan, state.copyPageStart, state.copyPageSize);
+  const missing = [];
+  for (let ordinal = page.startOrdinal; ordinal <= page.endOrdinal; ordinal += 1) {
+    if (!state.copyThumbs[String(ordinal)]) missing.push(ordinal);
+  }
+  if (!missing.length) return;
+  const revision = state.copyBook && state.copyBook.revision ? state.copyBook.revision : "";
+  const seq = (copyThumbFetchSeq += 1);
+  const thumbs = await fetchCopyPageThumbs(state.copyBookId, revision, page.startOrdinal, page.endOrdinal);
+  if (seq !== copyThumbFetchSeq) return;
+  let changed = false;
+  Object.keys(thumbs).forEach((ordinal) => {
+    if (state.copyThumbs[ordinal]) return;
+    state.copyThumbs[ordinal] = thumbs[ordinal];
+    putCopyThumb(copyThumbKey(Number(ordinal)), thumbs[ordinal], { localOnly: true });
+    changed = true;
+  });
+  if (changed) patchCopyThumbImages();
 }
 
 function recordCopyResult(ordinal, char, isGood, accuracy, dataUrl, userBits, size, outcome) {
@@ -7237,6 +7447,10 @@ function resetCopyBookProgress() {
   state.copyRecordsUpdatedAt = 0;
   state.copyPageStart = 0;
   clearCopyThumbs();
+  const bookId = state.copyBookId;
+  if (bookId && state.auth.token) {
+    apiRequest(`/api/copy/progress/${encodeURIComponent(bookId)}`, { method: "DELETE" }).catch(() => {});
+  }
   saveCopyProgress();
   setCopyCursor(0, { resetPage: true });
   if (copyFeedback) copyFeedback.textContent = "已清空本书的抄写记录。";
@@ -7260,12 +7474,212 @@ function resetCopyState() {
   if (copyTextGrid) copyTextGrid.innerHTML = "";
   if (copyPageInfo) copyPageInfo.textContent = "第 0 / 0 页";
   if (copyProgressText) copyProgressText.textContent = "正在读取书籍列表...";
+  resetCopyReviewState();
+  if (recordsCopyGrid) recordsCopyGrid.innerHTML = "";
+  if (recordsCopySummary) recordsCopySummary.textContent = "正在读取抄写记录...";
+  if (recordsCopyPageInfo) recordsCopyPageInfo.textContent = "第 0 / 0 页";
 }
 
 function speakCopyChar() {
   const char = currentCopyChar();
   if (!char) return;
   speakChineseSegments([{ text: char, rate: 0.8, pitch: 1.04, pauseMs: 120 }], { cancel: true });
+}
+
+
+const COPY_REVIEW_PAGE_SIZE = 20;
+
+function copyReviewTargets() {
+  const targets = [];
+  if (state.auth.username) targets.push({ username: state.auth.username, label: "我自己" });
+  (Array.isArray(state.auth.linkedChildren) ? state.auth.linkedChildren : []).forEach((name) => {
+    targets.push({ username: name, label: name });
+  });
+  return targets;
+}
+
+function resetCopyReviewState() {
+  state.copyReview = {
+    target: "",
+    bookId: "",
+    books: [],
+    plan: null,
+    records: {},
+    thumbs: {},
+    pageStart: 0,
+    planCache: {}
+  };
+}
+
+async function ensureCopyBooksMeta() {
+  if (Array.isArray(state.copyBooks) && state.copyBooks.length) return state.copyBooks;
+  try {
+    const resp = await apiRequest("/api/books");
+    state.copyBooks = Array.isArray(resp.books) ? resp.books : [];
+  } catch {
+    state.copyBooks = [];
+  }
+  return state.copyBooks;
+}
+
+function copyBookTitle(bookId) {
+  const meta = (state.copyBooks || []).find((book) => book.id === bookId);
+  return meta && meta.title ? meta.title : bookId;
+}
+
+async function renderCopyReviewPanel() {
+  if (!recordsCopyCard || !recordsCopyGrid) return;
+  if (!state.auth.loggedIn || state.auth.role === "admin") {
+    recordsCopyCard.classList.add("hidden");
+    return;
+  }
+  recordsCopyCard.classList.remove("hidden");
+  const targets = copyReviewTargets();
+  if (!targets.length) return;
+  if (recordsCopyTarget) {
+    const signature = targets.map((item) => item.username).join("|");
+    if (recordsCopyTarget.dataset.signature !== signature) {
+      recordsCopyTarget.dataset.signature = signature;
+      recordsCopyTarget.innerHTML = targets
+        .map((item) => `<option value="${escapeHtmlAttr(item.username)}">${escapeHtmlAttr(item.label)}</option>`)
+        .join("");
+      const preferred = targets.find((item) => item.username === state.copyReview.target) || targets[0];
+      recordsCopyTarget.value = preferred.username;
+    }
+  }
+  const target = recordsCopyTarget && recordsCopyTarget.value ? recordsCopyTarget.value : targets[0].username;
+  state.copyReview.target = target;
+  await ensureCopyBooksMeta();
+  recordsCopySummary.textContent = "正在读取抄写记录...";
+  let overview = null;
+  try {
+    const suffix = target === state.auth.username ? "" : `?username=${encodeURIComponent(target)}`;
+    overview = await apiRequest(`/api/copy/overview${suffix}`);
+  } catch (err) {
+    recordsCopySummary.textContent = err && err.message ? err.message : "抄写记录读取失败";
+    recordsCopyGrid.innerHTML = "";
+    recordsCopyBook && (recordsCopyBook.innerHTML = "");
+    return;
+  }
+  const books = Array.isArray(overview.books) ? overview.books.slice() : [];
+  books.sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
+  state.copyReview.books = books;
+  if (recordsCopyBook) {
+    const keep = books.some((book) => book.bookId === state.copyReview.bookId) ? state.copyReview.bookId : books[0] && books[0].bookId;
+    recordsCopyBook.innerHTML = books.length
+      ? books
+          .map(
+            (book) =>
+              `<option value="${escapeHtmlAttr(book.bookId)}">${escapeHtmlAttr(copyBookTitle(book.bookId))}</option>`
+          )
+          .join("")
+      : `<option value="">暂无抄写记录</option>`;
+    recordsCopyBook.disabled = !books.length;
+    if (keep) recordsCopyBook.value = keep;
+    state.copyReview.bookId = recordsCopyBook.value || "";
+  }
+  if (!books.length) {
+    recordsCopySummary.textContent = `${target === state.auth.username ? "你" : target} 还没有抄写记录。`;
+    recordsCopyGrid.innerHTML = "";
+    if (recordsCopyPageInfo) recordsCopyPageInfo.textContent = "第 0 / 0 页";
+    if (recordsCopyPrev) recordsCopyPrev.disabled = true;
+    if (recordsCopyNext) recordsCopyNext.disabled = true;
+    return;
+  }
+  await loadCopyReviewBook(state.copyReview.bookId, target);
+}
+
+async function loadCopyReviewBook(bookId, target) {
+  const core = getCopyCore();
+  if (!core || !bookId) return;
+  state.copyReview.bookId = bookId;
+  const summaryEntry = state.copyReview.books.find((book) => book.bookId === bookId);
+  try {
+    let plan = state.copyReview.planCache[bookId];
+    if (!plan) {
+      const resp = await apiRequest(`/api/books/${encodeURIComponent(bookId)}`);
+      const book = resp && resp.book ? resp.book : null;
+      if (!book || !book.text) throw new Error("书籍内容为空");
+      plan = { plan: core.buildPlan(book.text), revision: book.revision, title: book.title };
+      state.copyReview.planCache[bookId] = plan;
+    }
+    const suffix = target === state.auth.username ? "" : `?username=${encodeURIComponent(target)}`;
+    const progressResp = await apiRequest(`/api/copy/progress/${encodeURIComponent(bookId)}${suffix}`);
+    const progress = progressResp && progressResp.progress ? progressResp.progress : null;
+    if (!progress) throw new Error("还没有抄写记录");
+    state.copyReview.plan = plan.plan;
+    state.copyReview.revision = progress.revision || plan.revision || "";
+    state.copyReview.records = copyRecordsFromCells(progress.cells || {});
+    state.copyReview.thumbs = {};
+    const total = Math.max(0, plan.plan.totalWritable);
+    const cursor = Math.max(0, Math.min(total - 1, Number(progress.cursorOrdinal) || 0));
+    state.copyReview.pageStart = Math.floor(cursor / COPY_REVIEW_PAGE_SIZE) * COPY_REVIEW_PAGE_SIZE;
+    const summary = core.summarize(state.copyReview.records, total);
+    const updatedAt = Number(progress.updatedAt) || (summaryEntry && summaryEntry.updatedAt) || 0;
+    recordsCopySummary.textContent = `${target === state.auth.username ? "你" : target}《${plan.title}》：共 ${total} 字，已抄 ${summary.done}，通过 ${summary.passed}，未通过 ${summary.failed}，正确率 ${summary.accuracy}%${
+      updatedAt ? `，最近 ${new Date(updatedAt).toLocaleString("zh-CN")}` : ""
+    }`;
+    await renderCopyReviewPage();
+  } catch (err) {
+    recordsCopySummary.textContent = err && err.message ? err.message : "抄写记录读取失败";
+    recordsCopyGrid.innerHTML = "";
+  }
+}
+
+async function renderCopyReviewPage() {
+  const core = getCopyCore();
+  if (!core || !state.copyReview.plan || !recordsCopyGrid) return;
+  const page = core.buildPage(state.copyReview.plan, state.copyReview.pageStart, COPY_REVIEW_PAGE_SIZE);
+  if (recordsCopyPageInfo) recordsCopyPageInfo.textContent = `第 ${page.pageCount ? page.pageIndex + 1 : 0} / ${page.pageCount} 页`;
+  if (recordsCopyPrev) recordsCopyPrev.disabled = page.pageIndex <= 0;
+  if (recordsCopyNext) recordsCopyNext.disabled = page.pageIndex >= page.pageCount - 1;
+  state.copyReview.pageStart = page.startOrdinal;
+  const thumbs = await fetchCopyPageThumbs(
+    state.copyReview.bookId,
+    state.copyReview.revision,
+    page.startOrdinal,
+    page.endOrdinal,
+    state.copyReview.target
+  );
+  state.copyReview.thumbs = thumbs;
+  const groups = core.groupByParagraph(page.items);
+  const view = {
+    records: state.copyReview.records,
+    thumbs: state.copyReview.thumbs,
+    cursor: -1,
+    readonly: true
+  };
+  recordsCopyGrid.innerHTML = groups
+    .map((group) => `<div class="copy-paragraph">${group.items.map((item) => copyCellHtml(item, view)).join("")}</div>`)
+    .join("");
+}
+
+function wireCopyReview() {
+  if (recordsCopyTarget) {
+    recordsCopyTarget.addEventListener("change", () => {
+      state.copyReview.bookId = "";
+      renderCopyReviewPanel();
+    });
+  }
+  if (recordsCopyBook) {
+    recordsCopyBook.addEventListener("change", () => {
+      if (!recordsCopyBook.value) return;
+      loadCopyReviewBook(recordsCopyBook.value, state.copyReview.target);
+    });
+  }
+  if (recordsCopyRefresh) recordsCopyRefresh.addEventListener("click", () => renderCopyReviewPanel());
+  if (recordsCopyPrev) {
+    recordsCopyPrev.addEventListener("click", () => {
+      state.copyReview.pageStart = Math.max(0, state.copyReview.pageStart - COPY_REVIEW_PAGE_SIZE);
+      renderCopyReviewPage();
+    });
+  }
+  if (recordsCopyNext) {
+    recordsCopyNext.addEventListener("click", () => {
+      state.copyReview.pageStart += COPY_REVIEW_PAGE_SIZE;
+      renderCopyReviewPage();
+    });
+  }
 }
 
 function wireCopy() {
@@ -7334,6 +7748,7 @@ async function init() {
   wireTabs();
   wireLearn();
   wireCopy();
+  wireCopyReview();
   wireReview();
   wireWrongBook();
   wireRecords();

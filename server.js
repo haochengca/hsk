@@ -41,6 +41,7 @@ const MIME = {
 
 const BOOKS_DIR = path.join(ROOT, "books");
 const BOOK_TEXT_CACHE = new Map();
+const COPY_THUMB_DIR = path.join(ROOT, "data", "copy_thumbs");
 
 function countBookChars(text) {
   const matches = String(text || "").match(/[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/g);
@@ -229,7 +230,8 @@ function defaultUserData() {
     progress: {},
     wrongBook: [],
     rewards: defaultRewards(),
-    reviewPrefs: defaultReviewPrefs()
+    reviewPrefs: defaultReviewPrefs(),
+    copyProgress: {}
   };
 }
 
@@ -734,6 +736,7 @@ function ensureUserData(db, username) {
   if (!Array.isArray(data.wrongBook)) data.wrongBook = [];
   if (!data.rewards || typeof data.rewards !== "object") data.rewards = defaultRewards();
   if (!data.reviewPrefs || typeof data.reviewPrefs !== "object") data.reviewPrefs = defaultReviewPrefs();
+  if (!data.copyProgress || typeof data.copyProgress !== "object") data.copyProgress = {};
   return data;
 }
 
@@ -748,6 +751,132 @@ function normalizeUserData(input) {
     }
   }
   return data;
+}
+
+/**
+ * 抄书进度存储：每个用户的 userData.copyProgress 下按 bookId 分桶。
+ * 结构 { [bookId]: { revision, totalWritable, cursorOrdinal, updatedAt,
+ *   cells: { [ordinal: string]: [pass: 0|1, accuracy: 0-100, at: ms] } } }
+ * 缩略图单独落盘到 data/copy_thumbs/<user>/<book>/<revision>/<ordinal>.png，
+ * 避免把 base64 塞进整库 JSON。
+ */
+const COPY_CELL_LIMIT = 300000;
+
+function sanitizeStorageSegment(value, fallback = "_") {
+  const text = String(value || "").trim();
+  const cleaned = text.replace(/[^0-9a-zA-Z\u4e00-\u9fa5._-]/g, "_").replace(/^[._]+/, "").slice(0, 120);
+  return cleaned || fallback;
+}
+
+function normalizeCopyCell(value) {
+  if (!Array.isArray(value) || value.length < 3) return null;
+  const pass = value[0] ? 1 : 0;
+  const accuracy = Math.max(0, Math.min(100, Math.round(Number(value[1]) || 0)));
+  const at = Math.max(0, Number(value[2]) || 0);
+  return [pass, accuracy, at];
+}
+
+function normalizeCopyBookProgress(input) {
+  if (!input || typeof input !== "object") return null;
+  const cells = {};
+  let count = 0;
+  const rawCells = input.cells && typeof input.cells === "object" ? input.cells : {};
+  for (const [key, value] of Object.entries(rawCells)) {
+    if (count >= COPY_CELL_LIMIT) break;
+    const ordinal = Number(key);
+    if (!Number.isInteger(ordinal) || ordinal < 0) continue;
+    const cell = normalizeCopyCell(value);
+    if (!cell) continue;
+    cells[String(ordinal)] = cell;
+    count += 1;
+  }
+  return {
+    revision: String(input.revision || ""),
+    totalWritable: Math.max(0, Math.floor(Number(input.totalWritable) || 0)),
+    cursorOrdinal: Math.max(0, Math.floor(Number(input.cursorOrdinal) || 0)),
+    updatedAt: Math.max(0, Number(input.updatedAt) || 0),
+    cells
+  };
+}
+
+function normalizeCopyProgress(input) {
+  const result = {};
+  if (!input || typeof input !== "object") return result;
+  for (const [bookId, value] of Object.entries(input)) {
+    const key = String(bookId || "").slice(0, 160);
+    if (!key) continue;
+    const normalized = normalizeCopyBookProgress(value);
+    if (normalized) result[key] = normalized;
+  }
+  return result;
+}
+
+function summarizeCopyProgress(entry) {
+  const cells = (entry && entry.cells) || {};
+  let done = 0;
+  let passed = 0;
+  let accuracySum = 0;
+  for (const cell of Object.values(cells)) {
+    done += 1;
+    if (cell[0]) passed += 1;
+    accuracySum += Number(cell[1]) || 0;
+  }
+  return {
+    done,
+    passed,
+    failed: done - passed,
+    accuracy: done ? Math.round(accuracySum / done) : 0,
+    updatedAt: Math.max(0, Number(entry && entry.updatedAt) || 0)
+  };
+}
+
+function copyThumbPath(username, bookId, revision, ordinal) {
+  return path.join(
+    COPY_THUMB_DIR,
+    sanitizeStorageSegment(username),
+    sanitizeStorageSegment(bookId, "book"),
+    sanitizeStorageSegment(revision, "rev"),
+    `${Math.max(0, Math.floor(Number(ordinal) || 0))}.png`
+  );
+}
+
+function decodeThumbDataUrl(dataUrl) {
+  const text = String(dataUrl || "");
+  const match = /^data:image\/(png|jpeg|jpg);base64,(.+)$/i.exec(text);
+  if (!match) return null;
+  const base64 = match[2].replace(/\s+/g, "");
+  if (base64.length < 16 || base64.length > 600000) return null;
+  try {
+    return Buffer.from(base64, "base64");
+  } catch {
+    return null;
+  }
+}
+
+function readThumbDataUrl(filePath) {
+  try {
+    if (!fs.existsSync(filePath)) return "";
+    const size = fs.statSync(filePath).size;
+    if (size > 400000) return "";
+    return `data:image/png;base64,${fs.readFileSync(filePath).toString("base64")}`;
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * 抄写数据的查看/写入对象：
+ * - 不传 username 时就是本人；
+ * - 传 username 时只能是自己的关联孩子（管理员不限）。
+ */
+function resolveCopySubject(auth, db, usernameRaw) {
+  const requested = String(usernameRaw || "").trim();
+  if (!requested || requested === auth.username) return auth.username;
+  if (auth.role === "admin") return requested;
+  const self = db.users.find((x) => x && x.username === auth.username);
+  const children = self && Array.isArray(self.linkedChildren) ? self.linkedChildren : [];
+  if (auth.role === "parent" && children.includes(requested)) return requested;
+  return null;
 }
 
 function cleanExpiredSessions(db) {
@@ -1184,6 +1313,155 @@ async function handleApi(req, res, pathname) {
     });
   }
 
+
+  // ---- 抄书练习：进度与缩略图（服务端持久化，家长可查看孩子）----
+
+  if (req.method === "GET" && pathname === "/api/copy/overview") {
+    const url = new URL(req.url, "http://localhost");
+    const usernameRaw = url.searchParams.get("username") || "";
+    const subject = resolveCopySubject(auth, db, usernameRaw);
+    if (!subject) return sendJson(res, 403, { ok: false, message: "无权查看该用户的抄写记录" });
+    const data = ensureUserData(db, subject);
+    const books = Object.entries(data.copyProgress || {}).map(([bookId, entry]) => ({
+      bookId,
+      revision: String(entry.revision || ""),
+      cursorOrdinal: Number(entry.cursorOrdinal) || 0,
+      totalWritable: Number(entry.totalWritable) || 0,
+      ...summarizeCopyProgress(entry)
+    }));
+    const children = [];
+    if (auth.role === "parent" || auth.role === "admin") {
+      const userRecord = db.users.find((x) => x && x.username === auth.username);
+      const linked = userRecord && Array.isArray(userRecord.linkedChildren) ? userRecord.linkedChildren : [];
+      linked.forEach((childName) => {
+        const childData = ensureUserData(db, childName);
+        const childBooks = Object.entries(childData.copyProgress || {}).map(([bookId, entry]) => ({
+          bookId,
+          revision: String(entry.revision || ""),
+          cursorOrdinal: Number(entry.cursorOrdinal) || 0,
+          totalWritable: Number(entry.totalWritable) || 0,
+          ...summarizeCopyProgress(entry)
+        }));
+        children.push({ username: childName, books: childBooks });
+      });
+    }
+    return sendJson(res, 200, { ok: true, subject, books, children });
+  }
+
+  if (pathname.startsWith("/api/copy/progress/")) {
+    const url = new URL(req.url, "http://localhost");
+    let bookId = "";
+    try {
+      bookId = decodeURIComponent(pathname.slice("/api/copy/progress/".length));
+    } catch {
+      return sendJson(res, 400, { ok: false, message: "书籍名称无效" });
+    }
+    if (!bookId) return sendJson(res, 400, { ok: false, message: "书籍名称不能为空" });
+
+    if (req.method === "GET") {
+      const subject = resolveCopySubject(auth, db, url.searchParams.get("username") || "");
+      if (!subject) return sendJson(res, 403, { ok: false, message: "无权查看该用户的抄写记录" });
+      const data = ensureUserData(db, subject);
+      const entry = (data.copyProgress || {})[bookId] || null;
+      return sendJson(res, 200, {
+        ok: true,
+        bookId,
+        progress: entry
+          ? {
+              revision: entry.revision,
+              totalWritable: entry.totalWritable,
+              cursorOrdinal: entry.cursorOrdinal,
+              updatedAt: entry.updatedAt,
+              cells: entry.cells
+            }
+          : null
+      });
+    }
+
+    // 只有本人可以写入自己的抄写记录。
+    if (req.method === "PUT") {
+      if (auth.username === "" ) return sendJson(res, 401, { ok: false, message: "未登录" });
+      const body = await parseBody(req);
+      const data = ensureUserData(db, auth.username);
+      const entry = normalizeCopyBookProgress({
+        revision: body.revision,
+        totalWritable: body.totalWritable,
+        cursorOrdinal: body.cursorOrdinal,
+        updatedAt: Number(body.updatedAt) || now(),
+        cells: body.cells
+      });
+      if (!entry) return sendJson(res, 400, { ok: false, message: "抄写数据格式不正确" });
+      data.copyProgress[bookId] = entry;
+      await saveDb(db);
+      return sendJson(res, 200, {
+        ok: true,
+        savedAt: now(),
+        summary: summarizeCopyProgress(entry)
+      });
+    }
+
+    if (req.method === "DELETE") {
+      const data = ensureUserData(db, auth.username);
+      delete data.copyProgress[bookId];
+      await saveDb(db);
+      try {
+        fs.rmSync(path.join(COPY_THUMB_DIR, sanitizeStorageSegment(auth.username), sanitizeStorageSegment(bookId, "book")), {
+          recursive: true,
+          force: true
+        });
+      } catch {}
+      return sendJson(res, 200, { ok: true, cleared: bookId });
+    }
+    return sendJson(res, 405, { ok: false, message: "不支持的方法" });
+  }
+
+  if (req.method === "GET" && pathname.startsWith("/api/copy/thumbs/")) {
+    const url = new URL(req.url, "http://localhost");
+    let bookId = "";
+    try {
+      bookId = decodeURIComponent(pathname.slice("/api/copy/thumbs/".length));
+    } catch {
+      return sendJson(res, 400, { ok: false, message: "书籍名称无效" });
+    }
+    const subject = resolveCopySubject(auth, db, url.searchParams.get("username") || "");
+    if (!subject) return sendJson(res, 403, { ok: false, message: "无权查看该用户的抄写记录" });
+    const revision = url.searchParams.get("revision") || "";
+    const from = Math.max(0, Math.floor(Number(url.searchParams.get("from")) || 0));
+    const to = Math.min(from + 500, Math.max(from, Math.floor(Number(url.searchParams.get("to")) || from)) + 1);
+    const thumbs = {};
+    for (let ordinal = from; ordinal < to; ordinal += 1) {
+      const dataUrl = readThumbDataUrl(copyThumbPath(subject, bookId, revision, ordinal));
+      if (dataUrl) thumbs[String(ordinal)] = dataUrl;
+    }
+    return sendJson(res, 200, { ok: true, bookId, revision, from, to: to - 1, thumbs });
+  }
+
+  if (req.method === "PUT" && pathname.startsWith("/api/copy/thumb/")) {
+    const rest = pathname.slice("/api/copy/thumb/".length);
+    const parts = rest.split("/");
+    let bookId = "";
+    try {
+      bookId = decodeURIComponent(parts[0] || "");
+    } catch {
+      return sendJson(res, 400, { ok: false, message: "书籍名称无效" });
+    }
+    const ordinal = Math.floor(Number(parts[1]) || 0);
+    const body = await parseBody(req);
+    const buffer = decodeThumbDataUrl(body.dataUrl);
+    if (!bookId || !Number.isInteger(ordinal) || ordinal < 0 || !buffer) {
+      return sendJson(res, 400, { ok: false, message: "缩略图数据不正确" });
+    }
+    const revision = String(body.revision || "");
+    const filePath = copyThumbPath(auth.username, bookId, revision, ordinal);
+    try {
+      fs.mkdirSync(path.dirname(filePath), { recursive: true });
+      fs.writeFileSync(filePath, buffer);
+    } catch (err) {
+      return sendJson(res, 500, { ok: false, message: "缩略图保存失败" });
+    }
+    return sendJson(res, 200, { ok: true, savedAt: now() });
+  }
+
   if (req.method === "POST" && pathname === "/api/change-password") {
     const body = await parseBody(req);
     const currentPassword = String(body.currentPassword || "");
@@ -1244,7 +1522,11 @@ async function handleApi(req, res, pathname) {
 
   if (req.method === "PUT" && pathname === "/api/user-data") {
     const body = await parseBody(req);
-    db.userData[auth.username] = normalizeUserData(body);
+    const previous = db.userData[auth.username] || defaultUserData();
+    const next = normalizeUserData(body);
+    // 抄写进度由 /api/copy/* 维护，普通用户数据保存不能把它清掉。
+    next.copyProgress = normalizeCopyProgress(previous.copyProgress);
+    db.userData[auth.username] = next;
     await saveDb(db);
     return sendJson(res, 200, { ok: true, savedAt: now() });
   }

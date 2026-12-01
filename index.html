@@ -640,6 +640,27 @@
             <button id="records-next" class="ghost">下一页</button>
           </div>
         </article>
+
+        <article class="card" id="records-copy-card">
+          <div class="actions">
+            <label>
+              抄写记录
+              <select id="records-copy-target"></select>
+            </label>
+            <label>
+              书籍
+              <select id="records-copy-book"></select>
+            </label>
+            <button id="records-copy-refresh" class="ghost">刷新</button>
+          </div>
+          <p id="records-copy-summary">正在读取抄写记录...</p>
+          <div id="records-copy-grid" class="copy-text-grid copy-grid-readonly"></div>
+          <div class="actions">
+            <button id="records-copy-prev" class="ghost">上一页</button>
+            <span id="records-copy-page-info">第 0 / 0 页</span>
+            <button id="records-copy-next" class="ghost">下一页</button>
+          </div>
+        </article>
       </section>
 
       <footer class="stats">
