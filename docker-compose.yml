@@ -65,6 +65,22 @@ services:
       start_period: 180s
     restart: unless-stopped
 
+  # 外网穿透（可选）：默认不启动，只有带 --profile tunnel 时才运行。
+  # 使用 Cloudflare Quick Tunnel，无需公网 IP、无需路由器端口转发、无需 Cloudflare 账号。
+  # 启动：docker compose --profile tunnel up -d cloudflared
+  # 查看公网地址：docker compose logs cloudflared（日志里会打印 https://*.trycloudflare.com 地址）
+  # 注意：Quick Tunnel 地址每次重启都会变化；需要固定域名时，改用 Cloudflare Named Tunnel，
+  # 把 command 换成：tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN}
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: hsk-cloudflared
+    profiles:
+      - tunnel
+    depends_on:
+      - app
+    command: tunnel --no-autoupdate --url http://app:8787
+    restart: unless-stopped
+
 volumes:
   postgres-data:
   paddle-model-cache:

@@ -140,6 +140,30 @@ POSTGRES_PASSWORD=change_me OCR_HOST_PORT=9797 docker compose up -d --build
 - OCR 宿主机映射端口默认是 `8788`
 - `app` 的宿主机映射端口当前固定为 `8787:8787`
 
+### 外网穿透（可选）
+
+`docker-compose.yml` 内置了一个可选的 `cloudflared` 服务（Cloudflare Tunnel），放在 `tunnel` profile 里，默认不启动，不影响原来的局域网部署。它不需要公网 IP，也不用在路由器上做端口转发。
+
+先正常启动主服务，再单独拉起穿透：
+
+```bash
+docker compose up -d --build
+docker compose --profile tunnel up -d cloudflared
+docker compose logs -f cloudflared
+```
+
+`cloudflared` 日志里会打印一个 `https://*.trycloudflare.com` 地址，手机、iPad 或外地电脑打开这个地址即可访问主站。停止穿透：
+
+```bash
+docker compose --profile tunnel stop cloudflared
+```
+
+注意事项：
+
+- 这是 Quick Tunnel：地址每次重启容器都会变，适合临时给外网设备访问；要固定地址/自有域名，请改用 Cloudflare Named Tunnel，把 compose 里 `cloudflared` 的 `command` 换成 `tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN}`，并在 `.env` 里填入自己的隧道 token。
+- 穿透只转发 `app` 的 8787，Postgres 和 OCR 不会暴露到外网。
+- 一旦开启外网访问，主站就等于公开在互联网上：务必先把默认管理员密码 `admin123` 改掉，并给家庭账号设置强密码。
+
 ## 数据与存储
 
 - HSK 源文件位于 `data/hsk_source/L1.txt` 到 `L6.txt`
