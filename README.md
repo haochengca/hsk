@@ -56,11 +56,12 @@ OCR_SERVICE_URL=http://127.0.0.1:8788 npm start
 docker compose up -d --build
 ```
 
-启动后默认会同时运行 3 个容器：
+启动后默认会同时运行 4 个容器：
 
 - `app`：Node.js 主站与业务 API
 - `postgres`：Postgres 16
 - `ocr-service`：PaddleOCR 手写识别服务
+- `cloudflared`：Cloudflare Tunnel 外网穿透（见下文「外网穿透」）
 
 默认访问地址：
 
@@ -140,23 +141,22 @@ POSTGRES_PASSWORD=change_me OCR_HOST_PORT=9797 docker compose up -d --build
 - OCR 宿主机映射端口默认是 `8788`
 - `app` 的宿主机映射端口当前固定为 `8787:8787`
 
-### 外网穿透（可选）
+### 外网穿透（默认开启）
 
-`docker-compose.yml` 内置了一个可选的 `cloudflared` 服务（Cloudflare Tunnel），放在 `tunnel` profile 里，默认不启动，不影响原来的局域网部署。它不需要公网 IP，也不用在路由器上做端口转发。
-
-先正常启动主服务，再单独拉起穿透：
+`docker-compose.yml` 内置了一个 `cloudflared` 服务（Cloudflare Tunnel），随 `docker compose up` 默认一起启动。它不需要公网 IP，也不用在路由器上做端口转发。
 
 ```bash
 docker compose up -d --build
-docker compose --profile tunnel up -d cloudflared
 docker compose logs -f cloudflared
 ```
 
-`cloudflared` 日志里会打印一个 `https://*.trycloudflare.com` 地址，手机、iPad 或外地电脑打开这个地址即可访问主站。停止穿透：
+`cloudflared` 日志里会打印一个 `https://*.trycloudflare.com` 地址，手机、iPad 或外地电脑打开这个地址即可访问主站。只想临时关掉穿透（主站局域网访问不受影响）：
 
 ```bash
-docker compose --profile tunnel stop cloudflared
+docker compose stop cloudflared
 ```
+
+长期不用外网穿透的话，把 compose 里的 `cloudflared` 服务整段注释或删除即可。
 
 注意事项：
 
