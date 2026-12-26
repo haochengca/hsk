@@ -56,13 +56,12 @@ OCR_SERVICE_URL=http://127.0.0.1:8788 npm start
 docker compose up -d --build
 ```
 
-启动后默认会同时运行 5 个容器：
+启动后默认会同时运行 4 个容器：
 
 - `app`：Node.js 主站与业务 API
 - `postgres`：Postgres 16
 - `ocr-service`：PaddleOCR 手写识别服务
 - `cloudflared`：Cloudflare Tunnel 外网穿透（见下文「外网穿透」）
-- `tunnel-notify`：外网地址变化通知（见下文「地址变化通知」）
 
 默认访问地址：
 
@@ -164,17 +163,6 @@ docker compose stop cloudflared
 - 这是 Quick Tunnel：地址每次重启容器都会变，适合临时给外网设备访问；要固定地址/自有域名，请改用 Cloudflare Named Tunnel，把 compose 里 `cloudflared` 的 `command` 换成 `tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN}`，并在 `.env` 里填入自己的隧道 token。
 - 穿透只转发 `app` 的 8787，Postgres 和 OCR 不会暴露到外网。
 - 一旦开启外网访问，主站就等于公开在互联网上：务必先把默认管理员密码 `admin123` 改掉，并给家庭账号设置强密码。
-
-#### 地址变化通知
-
-Quick Tunnel 每次重启地址都会变。`tunnel-notify` 容器会监听 `cloudflared` 的日志，一发现新地址就推送通知，两种渠道二选一（或都填），写在项目根目录 `.env` 里（参考 `.env.example`）：
-
-- **ntfy 推送（推荐）**：手机装 ntfy app（iOS / Android 都有），订阅一个自己起的 topic（起别人猜不到的名字，例如 `hsk-home-随机串`），然后在 `.env` 里填 `NTFY_TOPIC=那个名字`。之后每次生成新地址，手机会收到推送，点开就是新网址。
-- **通用 webhook**：在 `.env` 里填 `NOTIFY_WEBHOOK_URL=https://…`，地址变化时会 POST 一段 JSON：`{"url": "新地址", "text": "HSK 外网地址已更新：新地址"}`，可对接自己的脚本或其他通知服务。
-
-两个都不填时，新地址只会打到通知容器的日志里：`docker logs hsk-tunnel-notify`。
-
-注意：`tunnel-notify` 为了读 `cloudflared` 的日志，挂载了宿主机的 `/var/run/docker.sock`，这等于给它宿主机 Docker 的控制权，只适合在自家机器上用。如果以后改用 Named Tunnel（固定地址），这个容器就不需要了，删掉即可。
 
 ## 数据与存储
 
