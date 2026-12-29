@@ -5,6 +5,7 @@ const crypto = require("crypto");
 const { DatabaseSync } = require("node:sqlite");
 const { Pool } = require("pg");
 const { URL } = require("url");
+const { computeCredit, applyConsume } = require("./music-core.js");
 
 const HOST = process.env.HOST || "0.0.0.0";
 const PORT = Number(process.env.PORT || 8787);
@@ -36,12 +37,27 @@ const MIME = {
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
   ".svg": "image/svg+xml",
-  ".ico": "image/x-icon"
+  ".ico": "image/x-icon",
+  ".mp3": "audio/mpeg",
+  ".m4a": "audio/mp4",
+  ".aac": "audio/aac",
+  ".ogg": "audio/ogg",
+  ".wav": "audio/wav",
+  ".flac": "audio/flac"
 };
 
 const BOOKS_DIR = path.join(ROOT, "books");
 const BOOK_TEXT_CACHE = new Map();
 const COPY_THUMB_DIR = path.join(ROOT, "data", "copy_thumbs");
+
+// 音乐播放器：音频文件放项目根目录 music/ 文件夹；
+// 可听时长按抄写成功字数兑换，默认 1 字 = 10 秒，可用 env MUSIC_SECONDS_PER_CHAR 调整（改后需重启）。
+const MUSIC_DIR = path.join(ROOT, "music");
+const MUSIC_SECONDS_PER_CHAR = (() => {
+  const n = Number(process.env.MUSIC_SECONDS_PER_CHAR);
+  return Number.isFinite(n) && n > 0 ? n : 10;
+})();
+const MUSIC_EXTENSIONS = new Set([".mp3", ".m4a", ".aac", ".ogg", ".wav", ".flac"]);
 
 function countBookChars(text) {
   const matches = String(text || "").match(/[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/g);
@@ -231,7 +247,8 @@ function defaultUserData() {
     wrongBook: [],
     rewards: defaultRewards(),
     reviewPrefs: defaultReviewPrefs(),
-    copyProgress: {}
+    copyProgress: {},
+    music: { usedSeconds: 0 }
   };
 }
 
@@ -737,6 +754,8 @@ function ensureUserData(db, username) {
   if (!data.rewards || typeof data.rewards !== "object") data.rewards = defaultRewards();
   if (!data.reviewPrefs || typeof data.reviewPrefs !== "object") data.reviewPrefs = defaultReviewPrefs();
   if (!data.copyProgress || typeof data.copyProgress !== "object") data.copyProgress = {};
+  if (!data.music || typeof data.music !== "object") data.music = { usedSeconds: 0 };
+  data.music.usedSeconds = Math.max(0, Math.floor(Number(data.music.usedSeconds) || 0));
   return data;
 }
 
@@ -828,6 +847,137 @@ function summarizeCopyProgress(entry) {
     accuracy: done ? Math.round(accuracySum / done) : 0,
     updatedAt: Math.max(0, Number(entry && entry.updatedAt) || 0)
   };
+}
+
+/**
+ * 音乐播放器：扫描 music/ 文件夹里的音频文件（只看顶层，不递归）。
+ * 文件夹不存在或读不了时返回空数组，前端会提示把歌放进去。
+ */
+function listMusicTracks() {
+  let entries = [];
+  try {
+    entries = fs.readdirSync(MUSIC_DIR, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  return entries
+    .filter((entry) => entry.isFile() && MUSIC_EXTENSIONS.has(path.extname(entry.name).toLowerCase()))
+    .map((entry) => entry.name)
+    .sort((a, b) => a.localeCompare(b, "zh-Hans-CN"))
+    .map((name) => ({
+      name,
+      title: name.slice(0, name.length - path.extname(name).length),
+      artist: ""
+    }));
+}
+
+/** 某账号的音乐额度：成功字数 = 所有书 passed 之和（同一字重抄不重复计数）。 */
+function musicCreditFor(db, username) {
+  const data = ensureUserData(db, username);
+  let passedChars = 0;
+  for (const entry of Object.values(data.copyProgress || {})) {
+    passedChars += summarizeCopyProgress(entry).passed;
+  }
+  const credit = computeCredit({
+    passedChars,
+    secondsPerChar: MUSIC_SECONDS_PER_CHAR,
+    usedSeconds: data.music.usedSeconds
+  });
+  return { data, ...credit };
+}
+
+function musicStatePayload(db, username, includeTracks) {
+  const credit = musicCreditFor(db, username);
+  const payload = {
+    ok: true,
+    secondsPerChar: MUSIC_SECONDS_PER_CHAR,
+    passedChars: credit.passedChars,
+    earnedSeconds: credit.earnedSeconds,
+    usedSeconds: credit.usedSeconds,
+    remainingSeconds: credit.remainingSeconds
+  };
+  if (includeTracks) {
+    payload.tracks = listMusicTracks().map((track) => ({
+      name: track.name,
+      title: track.title,
+      url: `/api/music/stream/${encodeURIComponent(track.name)}`
+    }));
+  }
+  return payload;
+}
+
+/**
+ * 音乐流式播放。浏览器 <audio> 元素发不了 Authorization 头，
+ * 所以这个接口用 ?t=<session token> 校验（在 handleApi 的 auth 拦截之前特判）。
+ * 只允许 music/ 顶层内的音频文件，支持 Range 以便拖动进度。
+ */
+function handleMusicStream(req, res, pathname, db) {
+  const url = new URL(req.url, "http://localhost");
+  const token = String(url.searchParams.get("t") || "").trim();
+  if (!token || !authContextForToken(token, db)) {
+    return sendJson(res, 401, { ok: false, message: "未登录或会话已过期" });
+  }
+
+  let name = "";
+  try {
+    name = decodeURIComponent(pathname.slice("/api/music/stream/".length));
+  } catch {
+    return sendJson(res, 400, { ok: false, message: "文件名无效" });
+  }
+  const ext = path.extname(name).toLowerCase();
+  if (!name || name !== path.basename(name) || !MUSIC_EXTENSIONS.has(ext)) {
+    return sendJson(res, 404, { ok: false, message: "未找到该音乐文件" });
+  }
+  const filePath = path.join(MUSIC_DIR, name);
+  if (!filePath.startsWith(MUSIC_DIR + path.sep)) {
+    return sendJson(res, 404, { ok: false, message: "未找到该音乐文件" });
+  }
+
+  let stat = null;
+  try {
+    stat = fs.statSync(filePath);
+  } catch {
+    stat = null;
+  }
+  if (!stat || !stat.isFile()) {
+    return sendJson(res, 404, { ok: false, message: "未找到该音乐文件" });
+  }
+
+  const size = stat.size;
+  const headers = {
+    "Content-Type": MIME[ext] || "application/octet-stream",
+    "Accept-Ranges": "bytes",
+    "Cache-Control": "private, no-store"
+  };
+
+  const range = String(req.headers.range || "").trim();
+  const rangeMatch = /^bytes=(\d*)-(\d*)$/.exec(range);
+  if (range && rangeMatch && (rangeMatch[1] !== "" || rangeMatch[2] !== "")) {
+    let start;
+    let end;
+    if (rangeMatch[1] === "") {
+      // 后缀范围 bytes=-N：取最后 N 字节
+      const suffixLength = Number(rangeMatch[2]);
+      start = Math.max(0, size - suffixLength);
+      end = size - 1;
+    } else {
+      start = Number(rangeMatch[1]);
+      end = rangeMatch[2] === "" ? size - 1 : Math.min(Number(rangeMatch[2]), size - 1);
+    }
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= size) {
+      res.writeHead(416, { ...headers, "Content-Range": `bytes */${size}` });
+      return res.end();
+    }
+    res.writeHead(206, {
+      ...headers,
+      "Content-Range": `bytes ${start}-${end}/${size}`,
+      "Content-Length": end - start + 1
+    });
+    return fs.createReadStream(filePath, { start, end }).pipe(res);
+  }
+
+  res.writeHead(200, { ...headers, "Content-Length": size });
+  return fs.createReadStream(filePath).pipe(res);
 }
 
 function copyThumbPath(username, bookId, revision, ordinal) {
@@ -954,6 +1104,10 @@ async function fetchOcrService(pathname, options = {}) {
 function getAuthContext(req, db) {
   const auth = req.headers.authorization || "";
   const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+  return authContextForToken(token, db);
+}
+
+function authContextForToken(token, db) {
   if (!token) return null;
   cleanExpiredSessions(db);
   const session = db.sessions.find((x) => x.token === token);
@@ -1274,6 +1428,12 @@ async function handleApi(req, res, pathname) {
     });
   }
 
+  // 音乐流式播放单独处理：<audio> 元素发不了 Authorization 头，
+  // 改用 ?t=<session token> 校验（见 handleMusicStream），所以放在 auth 拦截之前。
+  if (req.method === "GET" && pathname.startsWith("/api/music/stream/")) {
+    return handleMusicStream(req, res, pathname, db);
+  }
+
   const auth = getAuthContext(req, db);
   if (!auth) return sendJson(res, 401, { ok: false, message: "未登录或会话已过期" });
 
@@ -1346,6 +1506,26 @@ async function handleApi(req, res, pathname) {
       });
     }
     return sendJson(res, 200, { ok: true, subject, books, children });
+  }
+
+  // ---- 音乐播放器：额度按抄写成功字数兑换（1 字 = MUSIC_SECONDS_PER_CHAR 秒）----
+
+  if (req.method === "GET" && pathname === "/api/music") {
+    return sendJson(res, 200, musicStatePayload(db, auth.username, true));
+  }
+
+  if (req.method === "POST" && pathname === "/api/music/consume") {
+    const body = await parseBody(req);
+    const credit = musicCreditFor(db, auth.username);
+    const next = applyConsume({
+      passedChars: credit.passedChars,
+      secondsPerChar: MUSIC_SECONDS_PER_CHAR,
+      usedSeconds: credit.data.music.usedSeconds,
+      deltaSeconds: body && body.seconds
+    });
+    credit.data.music.usedSeconds = next.usedSeconds;
+    await saveDb(db);
+    return sendJson(res, 200, musicStatePayload(db, auth.username, false));
   }
 
   if (pathname.startsWith("/api/copy/progress/")) {
@@ -1526,6 +1706,10 @@ async function handleApi(req, res, pathname) {
     const next = normalizeUserData(body);
     // 抄写进度由 /api/copy/* 维护，普通用户数据保存不能把它清掉。
     next.copyProgress = normalizeCopyProgress(previous.copyProgress);
+    // 音乐额度已用时长由 /api/music/* 维护，同样不能被普通保存清掉。
+    next.music = {
+      usedSeconds: Math.max(0, Math.floor(Number(previous.music && previous.music.usedSeconds) || 0))
+    };
     db.userData[auth.username] = next;
     await saveDb(db);
     return sendJson(res, 200, { ok: true, savedAt: now() });
@@ -1743,7 +1927,8 @@ function safePathFromUrl(pathname) {
 
 function serveStatic(req, res, pathname) {
   const abs = safePathFromUrl(pathname);
-  if (!abs) {
+  // music/ 里的音频只能走带 token 校验的 /api/music/stream/，不能被静态服务直接下载绕过额度。
+  if (!abs || abs === MUSIC_DIR || abs.startsWith(`${MUSIC_DIR}${path.sep}`)) {
     res.writeHead(403);
     res.end("Forbidden");
     return;

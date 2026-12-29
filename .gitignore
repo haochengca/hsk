@@ -16,3 +16,7 @@ test-results/
 playwright-report/
 books/
 data/copy_thumbs/
+
+# music files stay local, only the folder is tracked
+music/*
+!music/.gitkeep

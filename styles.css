@@ -2159,3 +2159,30 @@ body.ipad-landscape-review-scale #review-panel #dictation-writer:not(.word-mode)
   width: 100%;
   box-sizing: border-box;
 }
+
+/* 音乐播放器 */
+.music-hint {
+  margin: 0 0 12px;
+  color: #506889;
+  font-size: 0.85rem;
+  line-height: 1.5;
+}
+
+.music-player {
+  max-width: 720px;
+}
+
+.music-empty {
+  margin: 0;
+  color: #506889;
+  font-size: 0.9rem;
+  line-height: 1.6;
+}
+
+.music-msg {
+  margin: 10px 0 0;
+  color: #b3541e;
+  font-size: 0.9rem;
+  line-height: 1.5;
+  min-height: 1.2em;
+}

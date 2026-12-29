@@ -560,6 +560,7 @@ function renderTabContent(tab, options = {}) {
     renderCopyPanel();
     updateCopyTarget();
   }
+  if (currentTab === "music") ensureMusicPanel();
   if (currentTab === "admin") renderAdminPanel();
   if (currentTab === "admin-users") {
     renderAdminUsersPanel();
@@ -592,6 +593,7 @@ const panels = {
   learn: document.getElementById("learn-panel"),
   write: document.getElementById("write-panel"),
   copy: document.getElementById("copy-panel"),
+  music: document.getElementById("music-panel"),
   review: document.getElementById("review-panel"),
   wrong: document.getElementById("wrong-panel"),
   admin: document.getElementById("admin-panel"),
@@ -7842,4 +7844,204 @@ init().catch((err) => {
   authScreen.classList.remove("hidden");
   appShell.classList.add("hidden");
   authMsg.textContent = "初始化失败，请刷新重试。";
+});
+
+// ================= 音乐播放器（APlayer）=================
+// 额度规则：抄写成功 1 字 = secondsPerChar 秒（服务端定，默认 10 秒）。
+// 已听时长记在服务端账号上；本地每播放 1 秒攒 1 秒 pending，
+// 每 5 秒或暂停/结束时上报 /api/music/consume 扣额度，额度用完自动暂停。
+// 剩余秒数 = 服务端 remainingSeconds - 本地未上报 pending，避免重复扣/回跳。
+
+let musicPlayer = null;
+let musicCredit = null;
+let musicPendingConsume = 0;
+let musicTickTimer = null;
+let musicTracksKey = "";
+let musicFlushing = false;
+
+function musicEl(id) {
+  return document.getElementById(id);
+}
+
+function formatMusicDuration(totalSeconds) {
+  const sec = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  const mm = h > 0 ? String(m).padStart(2, "0") : String(m);
+  const ss = String(s).padStart(2, "0");
+  return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+}
+
+function musicRemainingSeconds() {
+  if (!musicCredit) return 0;
+  return Math.max(0, musicCredit.remainingSeconds - musicPendingConsume);
+}
+
+function renderMusicCredit() {
+  const creditText = musicEl("music-credit-text");
+  if (!creditText || !musicCredit) return;
+  const remaining = musicRemainingSeconds();
+  const used = musicCredit.usedSeconds + musicPendingConsume;
+  let text =
+    `抄写成功 ${musicCredit.passedChars} 字 · 可听 ${formatMusicDuration(musicCredit.earnedSeconds)}` +
+    ` · 已听 ${formatMusicDuration(used)} · 剩余 ${formatMusicDuration(remaining)}`;
+  if (remaining <= 0) text += "（额度用完，去抄写成功几个字再来听）";
+  creditText.textContent = text;
+}
+
+function setMusicMsg(text) {
+  const msg = musicEl("music-msg");
+  if (msg) msg.textContent = text || "";
+}
+
+async function flushMusicConsume() {
+  if (musicFlushing || musicPendingConsume <= 0) return;
+  const sending = musicPendingConsume;
+  musicFlushing = true;
+  try {
+    const body = await apiRequest("/api/music/consume", {
+      method: "POST",
+      body: JSON.stringify({ seconds: sending })
+    });
+    // 只减掉这次上报的秒数，等待期间新攒的 pending 保留
+    musicPendingConsume = Math.max(0, musicPendingConsume - sending);
+    musicCredit = body;
+    renderMusicCredit();
+  } catch {
+    // 上报失败保留 pending，下次 tick/暂停时重试，不会重复扣
+  } finally {
+    musicFlushing = false;
+  }
+}
+
+function stopMusicTick() {
+  if (musicTickTimer) {
+    clearInterval(musicTickTimer);
+    musicTickTimer = null;
+  }
+}
+
+function startMusicTick() {
+  if (musicTickTimer) return;
+  musicTickTimer = setInterval(() => {
+    musicPendingConsume += 1;
+    renderMusicCredit();
+    if (musicPendingConsume >= 5) flushMusicConsume();
+    if (musicRemainingSeconds() <= 0) {
+      if (musicPlayer) musicPlayer.pause();
+      stopMusicTick();
+      flushMusicConsume();
+      setMusicMsg("听歌额度用完了。去抄写成功几个字，就能继续听。");
+    }
+  }, 1000);
+}
+
+function bindMusicPlayerEvents(ap) {
+  ap.on("play", () => {
+    if (!musicCredit) {
+      ap.pause();
+      setMusicMsg("正在读取额度，稍等一下再播放。");
+      return;
+    }
+    if (musicRemainingSeconds() <= 0) {
+      ap.pause();
+      setMusicMsg("听歌额度用完了。去抄写成功几个字，就能继续听。");
+      return;
+    }
+    setMusicMsg("");
+    startMusicTick();
+  });
+  ap.on("pause", () => {
+    stopMusicTick();
+    flushMusicConsume();
+  });
+  ap.on("ended", () => {
+    stopMusicTick();
+    flushMusicConsume();
+  });
+}
+
+async function ensureMusicPanel() {
+  const container = musicEl("music-player");
+  const empty = musicEl("music-empty");
+  if (!container) return;
+
+  let body;
+  try {
+    body = await apiRequest("/api/music");
+  } catch (err) {
+    setMusicMsg(err && err.message ? err.message : "音乐额度读取失败，请稍后重试。");
+    return;
+  }
+  musicCredit = body;
+  renderMusicCredit();
+
+  const hint = musicEl("music-hint");
+  if (hint && body.secondsPerChar) {
+    hint.textContent =
+      `抄写成功 1 个字，换 ${body.secondsPerChar} 秒听歌时间。` +
+      "额度用完会自动暂停，再去抄写成功几个字就能继续听。";
+  }
+
+  const tracks = Array.isArray(body.tracks) ? body.tracks : [];
+  if (!tracks.length) {
+    if (musicPlayer) {
+      stopMusicTick();
+      try { musicPlayer.destroy(); } catch {}
+      musicPlayer = null;
+      musicTracksKey = "";
+      container.innerHTML = "";
+    }
+    container.classList.add("hidden");
+    if (empty) empty.classList.remove("hidden");
+    return;
+  }
+  container.classList.remove("hidden");
+  if (empty) empty.classList.add("hidden");
+
+  if (typeof APlayer === "undefined") {
+    setMusicMsg("播放器加载失败，请刷新页面重试。");
+    return;
+  }
+
+  // 歌单没变（且 token 没变）就不重建，避免打断正在播放的歌；
+  // 每次进 tab 只刷新上面的额度显示，抄完回来额度即时更新。
+  const tracksKey = `${state.auth.token}|${tracks.map((t) => t.name).join("\n")}`;
+  if (musicPlayer && tracksKey === musicTracksKey) return;
+
+  if (musicPlayer) {
+    stopMusicTick();
+    try { musicPlayer.destroy(); } catch {}
+    musicPlayer = null;
+    container.innerHTML = "";
+  }
+  musicPlayer = new APlayer({
+    container,
+    audio: tracks.map((t) => ({
+      name: t.title,
+      artist: "",
+      url: `${t.url}?t=${encodeURIComponent(state.auth.token)}`
+    })),
+    listFolded: false,
+    preload: "metadata"
+  });
+  musicTracksKey = tracksKey;
+  bindMusicPlayerEvents(musicPlayer);
+}
+
+// 关页面/刷新前尽量把未上报的已听秒数发出去（带 Authorization 头，所以用 fetch keepalive）
+window.addEventListener("beforeunload", () => {
+  if (musicPendingConsume <= 0 || !state.auth.token) return;
+  try {
+    fetch(`${API_BASE}/api/music/consume`, {
+      method: "POST",
+      keepalive: true,
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${state.auth.token}`
+      },
+      body: JSON.stringify({ seconds: musicPendingConsume })
+    });
+  } catch {}
 });

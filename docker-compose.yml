@@ -41,6 +41,7 @@ services:
       - "8787:8787"
     volumes:
       - ./data:/app/data
+      - ./music:/app/music
     restart: unless-stopped
 
   ocr-service:

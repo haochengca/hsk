@@ -10,7 +10,8 @@
       href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@400;500;700&family=Outfit:wght@400;500;600;700&family=Sora:wght@500;600;700&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="styles.css?v=20260530-sentence" />
+    <link rel="stylesheet" href="vendor/APlayer.min.css" />
+    <link rel="stylesheet" href="styles.css?v=20261229-music" />
   </head>
   <body>
     <div class="bg-shape shape-a"></div>
@@ -89,6 +90,7 @@
         <button class="tab is-active" data-tab="learn" data-i18n="nav.learn">学习</button>
         <button class="tab" data-tab="write" data-i18n="nav.write">写字</button>
         <button class="tab" data-tab="copy" id="copy-tab">抄写</button>
+        <button class="tab" data-tab="music" id="music-tab">音乐</button>
         <button class="tab" data-tab="review" data-i18n="nav.review">默写测验</button>
         <button class="tab" data-tab="wrong" data-i18n="nav.wrong">错题本</button>
         <button class="tab hidden" id="records-tab" data-tab="records" data-i18n="nav.records">我的记录</button>
@@ -347,6 +349,18 @@
             <p id="copy-session-stats" class="copy-session-stats"></p>
           </aside>
         </div>
+      </section>
+
+      <section class="panel" id="music-panel">
+        <div class="panel-head music-panel-head">
+          <h2>音乐播放器</h2>
+          <p id="music-credit-text">正在读取额度…</p>
+        </div>
+
+        <p id="music-hint" class="music-hint">抄写成功 1 个字，换 10 秒听歌时间。额度用完会自动暂停，再去抄写成功几个字就能继续听。</p>
+        <div id="music-player" class="music-player"></div>
+        <p id="music-empty" class="music-empty hidden">还没有音乐。把 mp3 等音频文件放进项目根目录的 music 文件夹，再刷新页面就能听了。</p>
+        <p id="music-msg" class="music-msg"></p>
       </section>
 
       <section class="panel" id="review-panel">
@@ -672,6 +686,7 @@
     <script src="review-state.js?v=20260401-records-chart"></script>
     <script src="book-copy-core.js?v=20260530-sentence"></script>
     <script src="recognition-core.js?v=20260401-records-chart"></script>
-    <script src="app.js?v=20260530-sentence"></script>
+    <script src="vendor/APlayer.min.js"></script>
+    <script src="app.js?v=20261229-music"></script>
   </body>
 </html>
