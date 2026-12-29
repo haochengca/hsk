@@ -37,6 +37,7 @@ services:
       OCR_SERVICE_URL: http://ocr-service:8788
       OCR_SERVICE_TIMEOUT_MS: 30000
       RECOGNITION_V2_ENABLED: "1"
+      MUSIC_SECONDS_PER_CHAR: ${MUSIC_SECONDS_PER_CHAR:-10}
     ports:
       - "8787:8787"
     volumes:

@@ -20,3 +20,6 @@ data/copy_thumbs/
 # music files stay local, only the folder is tracked
 music/*
 !music/.gitkeep
+
+# local env / secrets
+.env
