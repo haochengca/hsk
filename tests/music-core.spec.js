@@ -66,3 +66,36 @@ test("applyConsume 负数/NaN delta 按 0 处理", () => {
     assert.equal(credit.remainingSeconds, 25);
   }
 });
+
+test("computeCredit 管理员赠送 bonus 增加额度", () => {
+  const credit = computeCredit({ passedChars: 3, secondsPerChar: 10, usedSeconds: 18, bonusSeconds: 120 });
+  assert.equal(credit.bonusSeconds, 120);
+  assert.equal(credit.earnedSeconds, 150);
+  assert.equal(credit.remainingSeconds, 132);
+});
+
+test("computeCredit 负 bonus 扣减额度", () => {
+  const credit = computeCredit({ passedChars: 3, secondsPerChar: 10, usedSeconds: 0, bonusSeconds: -20 });
+  assert.equal(credit.earnedSeconds, 10);
+  assert.equal(credit.remainingSeconds, 10);
+});
+
+test("computeCredit bonus 把 earned 扣到 0 以下钳制为 0", () => {
+  const credit = computeCredit({ passedChars: 3, secondsPerChar: 10, usedSeconds: 5, bonusSeconds: -999 });
+  assert.equal(credit.earnedSeconds, 0);
+  assert.equal(credit.usedSeconds, 0);
+  assert.equal(credit.remainingSeconds, 0);
+});
+
+test("computeCredit 不传 bonus 兼容旧调用，异常 bonus 按 0", () => {
+  assert.equal(computeCredit({ passedChars: 3, secondsPerChar: 10, usedSeconds: 0 }).bonusSeconds, 0);
+  assert.equal(computeCredit({ passedChars: 3, secondsPerChar: 10, usedSeconds: 0, bonusSeconds: "x" }).earnedSeconds, 30);
+  assert.equal(computeCredit({ passedChars: 3, secondsPerChar: 10, usedSeconds: 0, bonusSeconds: 90.9 }).bonusSeconds, 90);
+});
+
+test("applyConsume 带 bonus 扣减", () => {
+  const credit = applyConsume({ passedChars: 0, secondsPerChar: 10, usedSeconds: 0, bonusSeconds: 60, deltaSeconds: 25 });
+  assert.equal(credit.earnedSeconds, 60);
+  assert.equal(credit.usedSeconds, 25);
+  assert.equal(credit.remainingSeconds, 35);
+});

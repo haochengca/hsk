@@ -2186,3 +2186,57 @@ body.ipad-landscape-review-scale #review-panel #dictation-writer:not(.word-mode)
   line-height: 1.5;
   min-height: 1.2em;
 }
+
+.music-admin-wrap,
+.music-records-wrap {
+  margin-top: 24px;
+  max-width: 720px;
+}
+
+.music-admin-wrap h3,
+.music-records-wrap h3 {
+  margin: 0 0 10px;
+  font-size: 1rem;
+}
+
+.music-admin-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: end;
+}
+
+.music-admin-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.85rem;
+  color: #506889;
+}
+
+.music-grant-msg {
+  margin: 10px 0 0;
+  color: #2e7d32;
+  font-size: 0.9rem;
+  line-height: 1.5;
+  min-height: 1.2em;
+}
+
+.music-records-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.music-records-list li {
+  padding: 6px 0;
+  border-bottom: 1px solid #e3eaf3;
+  font-size: 0.9rem;
+  line-height: 1.5;
+}
+
+.music-records-empty {
+  margin: 0;
+  color: #506889;
+  font-size: 0.9rem;
+}

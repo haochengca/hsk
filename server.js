@@ -248,7 +248,7 @@ function defaultUserData() {
     rewards: defaultRewards(),
     reviewPrefs: defaultReviewPrefs(),
     copyProgress: {},
-    music: { usedSeconds: 0 }
+    music: { usedSeconds: 0, bonusSeconds: 0, records: [] }
   };
 }
 
@@ -746,6 +746,45 @@ async function saveSubmissionWithRetry(row) {
   throw lastError;
 }
 
+const MUSIC_RECORD_LIMIT = 200;
+
+/** 音乐数据归一化：旧数据缺 bonusSeconds/records 时补默认值，脏记录丢弃，只留最近 200 条。 */
+function normalizeMusicData(input) {
+  const raw = input && typeof input === "object" ? input : {};
+  const bonusRaw = Number(raw.bonusSeconds);
+  const records = (Array.isArray(raw.records) ? raw.records : [])
+    .filter((r) => r && typeof r === "object" && (r.type === "listen" || r.type === "grant"))
+    .map((r) => {
+      const at = Math.floor(Number(r.at) || 0);
+      const secondsRaw = Number(r.seconds);
+      const record = {
+        at,
+        type: r.type,
+        seconds: Number.isFinite(secondsRaw) ? Math.floor(secondsRaw) : 0
+      };
+      if (r.type === "grant") {
+        record.by = String(r.by || "").slice(0, 64);
+        record.note = String(r.note || "").slice(0, 100);
+      }
+      return record;
+    })
+    .filter((r) => r.at > 0)
+    .slice(-MUSIC_RECORD_LIMIT);
+  return {
+    usedSeconds: Math.max(0, Math.floor(Number(raw.usedSeconds) || 0)),
+    bonusSeconds: Number.isFinite(bonusRaw) ? Math.floor(bonusRaw) : 0,
+    records
+  };
+}
+
+/** 追加一条音乐使用记录并保持最多 200 条（删最旧）。 */
+function appendMusicRecord(data, record) {
+  data.music.records.push(record);
+  if (data.music.records.length > MUSIC_RECORD_LIMIT) {
+    data.music.records = data.music.records.slice(-MUSIC_RECORD_LIMIT);
+  }
+}
+
 function ensureUserData(db, username) {
   if (!db.userData[username]) db.userData[username] = defaultUserData();
   const data = db.userData[username];
@@ -754,8 +793,7 @@ function ensureUserData(db, username) {
   if (!data.rewards || typeof data.rewards !== "object") data.rewards = defaultRewards();
   if (!data.reviewPrefs || typeof data.reviewPrefs !== "object") data.reviewPrefs = defaultReviewPrefs();
   if (!data.copyProgress || typeof data.copyProgress !== "object") data.copyProgress = {};
-  if (!data.music || typeof data.music !== "object") data.music = { usedSeconds: 0 };
-  data.music.usedSeconds = Math.max(0, Math.floor(Number(data.music.usedSeconds) || 0));
+  data.music = normalizeMusicData(data.music);
   return data;
 }
 
@@ -881,7 +919,8 @@ function musicCreditFor(db, username) {
   const credit = computeCredit({
     passedChars,
     secondsPerChar: MUSIC_SECONDS_PER_CHAR,
-    usedSeconds: data.music.usedSeconds
+    usedSeconds: data.music.usedSeconds,
+    bonusSeconds: data.music.bonusSeconds
   });
   return { data, ...credit };
 }
@@ -892,6 +931,7 @@ function musicStatePayload(db, username, includeTracks) {
     ok: true,
     secondsPerChar: MUSIC_SECONDS_PER_CHAR,
     passedChars: credit.passedChars,
+    bonusSeconds: credit.bonusSeconds,
     earnedSeconds: credit.earnedSeconds,
     usedSeconds: credit.usedSeconds,
     remainingSeconds: credit.remainingSeconds
@@ -1521,11 +1561,58 @@ async function handleApi(req, res, pathname) {
       passedChars: credit.passedChars,
       secondsPerChar: MUSIC_SECONDS_PER_CHAR,
       usedSeconds: credit.data.music.usedSeconds,
+      bonusSeconds: credit.data.music.bonusSeconds,
       deltaSeconds: body && body.seconds
     });
+    // 实际扣掉的秒数（钳制后可能小于上报值），使用记录按实际值记
+    const deducted = next.usedSeconds - credit.usedSeconds;
     credit.data.music.usedSeconds = next.usedSeconds;
+    if (deducted > 0) {
+      const records = credit.data.music.records;
+      const last = records[records.length - 1];
+      if (last && last.type === "listen" && now() - last.at <= 10 * 60 * 1000) {
+        last.seconds += deducted;
+        last.at = now();
+      } else {
+        appendMusicRecord(credit.data, { at: now(), type: "listen", seconds: deducted });
+      }
+    }
     await saveDb(db);
     return sendJson(res, 200, musicStatePayload(db, auth.username, false));
+  }
+
+  // 管理员给任意用户增加/扣减听歌时间（minutes 可为负）
+  if (req.method === "POST" && pathname === "/api/music/grant") {
+    if (auth.role !== "admin") return sendJson(res, 403, { ok: false, message: "仅管理员可增加时间" });
+    const body = await parseBody(req);
+    const username = String((body && body.username) || "").trim();
+    const target = (db.users || []).find((u) => u && u.username === username);
+    if (!target) return sendJson(res, 404, { ok: false, message: "用户不存在" });
+    const minutes = Number(body && body.minutes);
+    if (!Number.isFinite(minutes) || minutes === 0 || Math.abs(minutes) > 100000) {
+      return sendJson(res, 400, { ok: false, message: "分钟数必须是非零数字，且不超过 100000" });
+    }
+    const seconds = Math.round(minutes * 60);
+    if (seconds === 0) return sendJson(res, 400, { ok: false, message: "分钟数太小，换算后为 0 秒" });
+    const note = String((body && body.note) || "").slice(0, 100);
+    const data = ensureUserData(db, username);
+    data.music.bonusSeconds += seconds;
+    appendMusicRecord(data, { at: now(), type: "grant", seconds, by: auth.username, note });
+    await saveDb(db);
+    return sendJson(res, 200, { ...musicStatePayload(db, username, false), username });
+  }
+
+  // 使用记录：本人、管理员（任意人）、家长（关联孩子）可看，权限同抄写记录
+  if (req.method === "GET" && pathname === "/api/music/records") {
+    const url = new URL(req.url, "http://localhost");
+    const subject = resolveCopySubject(auth, db, url.searchParams.get("username") || "");
+    if (!subject) return sendJson(res, 403, { ok: false, message: "无权查看该用户的使用记录" });
+    const data = ensureUserData(db, subject);
+    return sendJson(res, 200, {
+      ok: true,
+      subject,
+      records: [...data.music.records].reverse().slice(0, MUSIC_RECORD_LIMIT)
+    });
   }
 
   if (pathname.startsWith("/api/copy/progress/")) {
@@ -1706,10 +1793,8 @@ async function handleApi(req, res, pathname) {
     const next = normalizeUserData(body);
     // 抄写进度由 /api/copy/* 维护，普通用户数据保存不能把它清掉。
     next.copyProgress = normalizeCopyProgress(previous.copyProgress);
-    // 音乐额度已用时长由 /api/music/* 维护，同样不能被普通保存清掉。
-    next.music = {
-      usedSeconds: Math.max(0, Math.floor(Number(previous.music && previous.music.usedSeconds) || 0))
-    };
+    // 音乐额度（已用/赠送/使用记录）由 /api/music/* 维护，同样不能被普通保存清掉。
+    next.music = normalizeMusicData(previous.music);
     db.userData[auth.username] = next;
     await saveDb(db);
     return sendJson(res, 200, { ok: true, savedAt: now() });

@@ -5,7 +5,8 @@
  * 同时支持 Node require（server.js / 测试）与浏览器全局（window.MusicCore）。
  *
  * 规则：
- * - earnedSeconds = passedChars * secondsPerChar
+ * - earnedSeconds = max(0, passedChars * secondsPerChar + bonusSeconds)
+ *   （bonusSeconds 为管理员累计赠送秒数，可为负扣减）
  * - usedSeconds 钳制到 [0, earnedSeconds]（额度缩水时已用不超发）
  * - remainingSeconds = earnedSeconds - usedSeconds
  * - 单次 consume 的 delta 钳制到 [0, 120] 秒，防止异常上报一次扣光
@@ -21,11 +22,14 @@ function computeCredit(input) {
   const opts = input && typeof input === "object" ? input : {};
   const passedChars = Math.floor(toNonNegativeNumber(opts.passedChars));
   const secondsPerChar = toNonNegativeNumber(opts.secondsPerChar);
-  const earnedSeconds = Math.floor(passedChars * secondsPerChar);
+  const bonusRaw = Number(opts.bonusSeconds);
+  const bonusSeconds = Number.isFinite(bonusRaw) ? Math.floor(bonusRaw) : 0;
+  const earnedSeconds = Math.max(0, Math.floor(passedChars * secondsPerChar) + bonusSeconds);
   const usedSeconds = Math.min(earnedSeconds, Math.floor(toNonNegativeNumber(opts.usedSeconds)));
   return {
     passedChars,
     secondsPerChar,
+    bonusSeconds,
     earnedSeconds,
     usedSeconds,
     remainingSeconds: earnedSeconds - usedSeconds

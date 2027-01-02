@@ -7863,6 +7863,7 @@ let musicTickTimer = null;
 let musicTracksKey = "";
 let musicFlushing = false;
 let musicLastTickAt = 0; // 上次累计 pending 的墙钟时间戳（ms），0 = 未在播放
+let musicGrantBound = false; // 管理员赠送按钮只绑一次
 
 function musicEl(id) {
   return document.getElementById(id);
@@ -7888,9 +7889,12 @@ function renderMusicCredit() {
   if (!creditText || !musicCredit) return;
   const remaining = musicRemainingSeconds();
   const used = musicCredit.usedSeconds + musicPendingConsume;
+  const bonus = Math.floor(Number(musicCredit.bonusSeconds) || 0);
   let text =
     `抄写成功 ${musicCredit.passedChars} 字 · 可听 ${formatMusicDuration(musicCredit.earnedSeconds)}` +
     ` · 已听 ${formatMusicDuration(used)} · 剩余 ${formatMusicDuration(remaining)}`;
+  if (bonus > 0) text += ` · 管理员赠送 ${formatMusicDuration(bonus)}`;
+  else if (bonus < 0) text += ` · 管理员扣减 ${formatMusicDuration(-bonus)}`;
   if (remaining <= 0) text += "（额度用完，去抄写成功几个字再来听）";
   creditText.textContent = text;
 }
@@ -7999,6 +8003,108 @@ function bindMusicPlayerEvents(ap) {
   ap.on("listswitch", () => updateMusicMediaSession(ap));
 }
 
+// 使用记录列表（听歌合并记录 + 管理员赠送/扣减），拉取失败只提示不弄崩播放器
+async function renderMusicRecords() {
+  const list = musicEl("music-records-list");
+  const empty = musicEl("music-records-empty");
+  if (!list) return;
+  let records = [];
+  try {
+    const body = await apiRequest("/api/music/records");
+    records = Array.isArray(body.records) ? body.records : [];
+  } catch (err) {
+    setMusicMsg(err && err.message ? err.message : "使用记录读取失败，请稍后重试。");
+    return;
+  }
+  list.innerHTML = records
+    .map((r) => {
+      const time = r.at ? new Date(r.at).toLocaleString("zh-CN") : "";
+      if (r.type === "grant") {
+        const action = r.seconds >= 0 ? "增加" : "扣减";
+        const note = r.note ? `（${escapeHtmlAttr(r.note)}）` : "";
+        return `<li>🎁 管理员 ${escapeHtmlAttr(r.by || "")} ${action} ${formatMusicDuration(Math.abs(r.seconds))}${note} · ${time}</li>`;
+      }
+      return `<li>🎧 听歌 ${formatMusicDuration(r.seconds)} · ${time}</li>`;
+    })
+    .join("");
+  if (empty) empty.classList.toggle("hidden", records.length > 0);
+}
+
+// 管理员区：仅 admin 显示，填充用户下拉（默认选第一个孩子账号）并绑定赠送按钮
+async function ensureMusicAdmin() {
+  const wrap = musicEl("music-admin-wrap");
+  if (!wrap) return;
+  if (!isSuperAdmin(state.auth.role)) {
+    wrap.classList.add("hidden");
+    return;
+  }
+  wrap.classList.remove("hidden");
+  const select = musicEl("music-grant-user");
+  const btn = musicEl("music-grant-btn");
+  if (btn && !musicGrantBound) {
+    musicGrantBound = true;
+    btn.addEventListener("click", submitMusicGrant);
+  }
+  if (!select) return;
+  try {
+    const resp = await apiRequest("/api/admin/users");
+    const users = Array.isArray(resp.users) ? resp.users : [];
+    const previous = select.value;
+    select.innerHTML = users
+      .map((u) => `<option value="${escapeHtmlAttr(u.username)}">${escapeHtmlAttr(u.username)}（${escapeHtmlAttr(u.role)}）</option>`)
+      .join("");
+    const firstChild = users.find((u) => u.role === "child");
+    select.value = users.some((u) => u.username === previous)
+      ? previous
+      : firstChild
+        ? firstChild.username
+        : users.length
+          ? users[0].username
+          : "";
+  } catch (err) {
+    const msg = musicEl("music-grant-msg");
+    if (msg) msg.textContent = err && err.message ? err.message : "用户列表加载失败";
+  }
+}
+
+async function submitMusicGrant() {
+  const select = musicEl("music-grant-user");
+  const minutesInput = musicEl("music-grant-minutes");
+  const noteInput = musicEl("music-grant-note");
+  const msg = musicEl("music-grant-msg");
+  const username = select ? select.value : "";
+  const minutes = minutesInput ? Number(minutesInput.value) : NaN;
+  if (!username) {
+    if (msg) msg.textContent = "先选择用户。";
+    return;
+  }
+  if (!Number.isFinite(minutes) || minutes === 0) {
+    if (msg) msg.textContent = "分钟数要填非零数字（负数是扣减）。";
+    return;
+  }
+  try {
+    const body = await apiRequest("/api/music/grant", {
+      method: "POST",
+      body: JSON.stringify({ username, minutes, note: noteInput ? noteInput.value.trim() : "" })
+    });
+    if (msg) {
+      msg.textContent =
+        `已给 ${username} ${minutes > 0 ? "增加" : "扣减"} ${Math.abs(minutes)} 分钟，` +
+        `剩余可听 ${formatMusicDuration(body.remainingSeconds)}。`;
+    }
+    if (minutesInput) minutesInput.value = "";
+    if (noteInput) noteInput.value = "";
+    // 赠送对象是自己时即时刷新额度与记录
+    if (username === state.auth.username) {
+      musicCredit = body;
+      renderMusicCredit();
+      renderMusicRecords();
+    }
+  } catch (err) {
+    if (msg) msg.textContent = err && err.message ? err.message : "增加时间失败，请稍后重试。";
+  }
+}
+
 async function ensureMusicPanel() {
   const container = musicEl("music-player");
   const empty = musicEl("music-empty");
@@ -8013,6 +8119,8 @@ async function ensureMusicPanel() {
   }
   musicCredit = body;
   renderMusicCredit();
+  renderMusicRecords();
+  ensureMusicAdmin();
 
   const hint = musicEl("music-hint");
   if (hint && body.secondsPerChar) {

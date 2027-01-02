@@ -11,7 +11,7 @@
       rel="stylesheet"
     />
     <link rel="stylesheet" href="vendor/APlayer.min.css" />
-    <link rel="stylesheet" href="styles.css?v=20261229-music" />
+    <link rel="stylesheet" href="styles.css?v=20270101-music-admin" />
   </head>
   <body>
     <div class="bg-shape shape-a"></div>
@@ -361,6 +361,32 @@
         <div id="music-player" class="music-player"></div>
         <p id="music-empty" class="music-empty hidden">还没有音乐。把 mp3 等音频文件放进项目根目录的 music 文件夹，再刷新页面就能听了。</p>
         <p id="music-msg" class="music-msg"></p>
+
+        <div id="music-admin-wrap" class="music-admin-wrap hidden">
+          <h3>管理员：增加听歌时间</h3>
+          <div class="music-admin-form">
+            <label>
+              选择用户
+              <select id="music-grant-user"></select>
+            </label>
+            <label>
+              增加分钟（可填负数扣减）
+              <input id="music-grant-minutes" type="number" placeholder="30" />
+            </label>
+            <label>
+              备注（可选）
+              <input id="music-grant-note" type="text" placeholder="如：奖励" maxlength="100" />
+            </label>
+            <button id="music-grant-btn" class="good" type="button">增加时间</button>
+          </div>
+          <p id="music-grant-msg" class="music-grant-msg"></p>
+        </div>
+
+        <div id="music-records-wrap" class="music-records-wrap">
+          <h3>使用记录</h3>
+          <ul id="music-records-list" class="music-records-list"></ul>
+          <p id="music-records-empty" class="music-records-empty hidden">还没有使用记录</p>
+        </div>
       </section>
 
       <section class="panel" id="review-panel">
@@ -687,6 +713,6 @@
     <script src="book-copy-core.js?v=20260530-sentence"></script>
     <script src="recognition-core.js?v=20260401-records-chart"></script>
     <script src="vendor/APlayer.min.js"></script>
-    <script src="app.js?v=20261229-music2"></script>
+    <script src="app.js?v=20270101-music-admin"></script>
   </body>
 </html>
